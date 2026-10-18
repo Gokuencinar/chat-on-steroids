@@ -4,6 +4,7 @@ const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
+const sharp = require('sharp');
 const { pathToFileURL } = require('node:url');
 const root = path.join(__dirname, '..');
 const output = path.join(root, 'outputs/settings-focus');
@@ -34,6 +35,9 @@ app.whenReady().then(async () => {
     for (const theme of ['dark', 'light']) for (const zoom of [1, 1.17, 1.5]) for (const id of ['uiLanguage', 'goalBackend']) {
       win.webContents.setZoomFactor(zoom);
       await js(`document.documentElement.dataset.theme='${theme}'; document.activeElement.blur(); new Promise(r=>setTimeout(r,250))`);
+      // Bring the target into the viewport before geometry is frozen. Focusing an
+      // offscreen native select legitimately scrolls its nearest container.
+      await js(`document.getElementById('${id}').scrollIntoView({block:'nearest'}); new Promise(r=>setTimeout(r,100))`);
       await settle();
       const before = await js('geometry()');
       const baseline = await win.webContents.capturePage();
@@ -60,7 +64,21 @@ app.whenReady().then(async () => {
       await js('document.activeElement.blur(); new Promise(r=>setTimeout(r,200))');
       await settle();
       const after = await win.webContents.capturePage();
-      const a = baseline.toBitmap(), b = after.toBitmap(), size = baseline.getSize();
+      // Electron's nativeImage bitmap representation can have a different pixel
+      // layout from its PNG representation on scaled Windows displays.
+      const decode = async image => sharp(image.toPNG()).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      const first = await decode(baseline), second = await decode(after);
+      const size = baseline.getSize(), afterSize = after.getSize();
+      assert.deepEqual(afterSize, size, 'Capture dimensions changed after picker blur');
+      assert.equal(first.info.width, second.info.width, 'PNG capture width changed');
+      assert.equal(first.info.height, second.info.height, 'PNG capture height changed');
+      assert.equal(first.info.channels, 4);
+      assert.equal(second.info.channels, 4);
+      assert.equal(first.data.length, second.data.length, 'PNG pixel buffer length changed');
+      assert.equal(first.data.length, first.info.width * first.info.height * 4);
+      const a = first.data, b = second.data;
+      assert.equal(first.info.width, size.width);
+      assert.equal(first.info.height, size.height);
       let changed = 0, material = 0; const points = [];
       for (let y=0;y<size.height;y++) for(let x=0;x<size.width;x++) {
         const i=(y*size.width+x)*4;

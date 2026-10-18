@@ -122,7 +122,16 @@ app.whenReady().then(async () => {
     assert.equal(await js(`(()=>{const b=document.getElementById('updateAll'),r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.left+r.width/2,r.bottom-4))})()`),true,'Compact Update all is not covered by the event card');
     await js(`(()=>{const next=structuredClone(window.fixtureState);next.connectorRefresh.core.state='manual';window.fixturePush(next)})()`);
     win.setContentSize(700,460);
-    await until(`innerWidth===700&&innerHeight===460`);
+    // On Windows offscreen rendering, Chromium can expose the native frame's
+    // 702x461 bounds as innerWidth/innerHeight despite getContentSize()=700x460.
+    // Keep the requested *short* viewport and all action visibility assertions.
+    try { await until(`innerWidth>=700&&innerWidth<=702&&innerHeight>=460&&innerHeight<=461`); }
+    catch (error) {
+      const actual = await js(`({innerWidth,innerHeight,devicePixelRatio,outerWidth,outerHeight})`);
+      console.error('Short-window size diagnostic:', JSON.stringify({ requested:[700,460], nativeContent:win.getContentSize(), nativeWindow:win.getSize(), renderer:actual }));
+      throw error;
+    }
+    assert.deepEqual(win.getContentSize(), [700,460], 'Native short-window content request was not honored');
     const short = await js(`(()=>{const b=document.getElementById('updateReviewSetup');b.scrollIntoView({block:'nearest'});const a=b.getBoundingClientRect();return {top:a.top,bottom:a.bottom,viewport:innerHeight,reachable:b.contains(document.elementFromPoint(a.left+a.width/2,a.top+a.height/2))}})()`);
     assert.ok(short.top>=0 && short.bottom<=short.viewport+1,'Short window action is reachable (subpixel scroll rounding): '+JSON.stringify(short));
     assert.equal(short.reachable,true,'Short window action receives pointer input');
