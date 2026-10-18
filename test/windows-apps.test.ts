@@ -34,6 +34,22 @@ $result=Get-WindowsApps @{limit=2}
     expect(complete.truncated).toBe(false);
   });
 
+  it('keeps invalid Shell paths as virtual identities instead of passing them to native path APIs', async () => {
+    expect(await run(String.raw`
+$items = @(
+  [pscustomobject]@{Path='shell:AppsFolder\\invalid|name';Name='Virtual';IsFolder=$false},
+  [pscustomobject]@{Path='C:\bad|name.exe';Name='Invalid executable';IsFolder=$false},
+  [pscustomobject]@{Path='C:\bad' + [char]0 + '.exe';Name='Invalid null';IsFolder=$false}
+)
+foreach ($item in $items) {
+  $item | Add-Member -MemberType ScriptMethod -Name ExtendedProperty -Value { param([string]$name) return $null }
+  $identity=Get-AppCatalogIdentity $item
+  if ($null -eq $identity -or $identity.processPath -ne '' -or $identity.id -cne $item.Path) { throw 'Shell path was treated as a valid executable' }
+}
+Write-Output 'INVALID_SHELL_PATHS_VERIFIED'
+`)).toBe('INVALID_SHELL_PATHS_VERIFIED');
+  });
+
   it('launches only an exact current item and rejects unknown or duplicate IDs before invocation', async () => {
     expect(await run(`
 class AppFixtureItem {

@@ -2068,6 +2068,8 @@
       typeof reference.model_dil_v2?.fallbackMarkdown === 'string' && reference.model_dil_v2.fallbackMarkdown.trim());
     return own.length === 1 ? unescapeFallbackMarkdown(own[0].model_dil_v2.fallbackMarkdown).slice(0, MAX_RENDERED_TEXT) : content;
   }
+  /** A display formula longer than this is not looked for; its lines are read as plain text. */
+  const MAX_FORMULA_LINES = 400;
   /**
    * The reply as the model wrote it. `fallbackMarkdown` keeps its formatting but backslash-escapes
    * every literal punctuation mark in plain text (measured on GPT-6, 2026-10-09: `2\^10 = 1024 \[ok\]`,
@@ -2075,30 +2077,66 @@
    * theirs verbatim. Every reader of a reply (Goal markers, Loop decisions, compaction briefs) expects
    * the model's own text, so outside code each `\` before ASCII punctuation is dropped, as Markdown
    * itself would on rendering.
+   *
+   * Formulas are verbatim too (measured 2026-10-12, #1342): a display formula is a block from a line
+   * holding only `\[` to a line holding only `\]`, an inline one sits in `\( … \)`, and both hold raw
+   * LaTeX. Literal brackets are escaped inside their text line and literal parentheses never are,
+   * so neither is mistaken for one. An opening without its closing is plain text.
    */
+  /**
+   * Entities in the fallback's plain text (measured on GPT-6, 2026-10-16: `|` arrives as `&#124;`,
+   * `&` as `&amp;`). A literal `&` is always `&amp;` there, so one left-to-right pass is exact: a
+   * literal `&#124;` the model wrote arrives as `&amp;#124;` and comes back as `&#124;`.
+   */
+  const FALLBACK_ENTITY = /^&(amp|lt|gt|quot|apos|#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6});/;
+  const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  function fallbackEntity(name) {
+    if (name[0] !== '#') return NAMED_ENTITIES[name] ?? null;
+    const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+    return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : null;
+  }
   function unescapeFallbackMarkdown(markdown) {
+    const lines = markdown.split('\n');
+    const out = [];
     let fence = null;
-    return markdown.split('\n').map(line => {
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index];
       const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
       if (fence) {
         if (marker && marker[0] === fence[0] && marker.length >= fence.length && !line.slice(line.indexOf(marker) + marker.length).trim()) fence = null;
-        return line;
+        out.push(line);
+        continue;
       }
-      if (marker && !(marker[0] === '`' && line.slice(line.indexOf(marker) + marker.length).includes('`'))) { fence = marker; return line; }
-      let out = '';
+      if (marker && !(marker[0] === '`' && line.slice(line.indexOf(marker) + marker.length).includes('`'))) { fence = marker; out.push(line); continue; }
+      if (line.trim() === '\\[') {
+        let close = -1;
+        for (let at = index + 1; at < lines.length && at <= index + MAX_FORMULA_LINES; at++) if (lines[at].trim() === '\\]') { close = at; break; }
+        if (close > index) { for (; index <= close; index++) out.push(lines[index]); index--; continue; }
+      }
+      let text = '';
       for (let at = 0; at < line.length;) {
         const char = line[at];
-        if (char === '\\' && /[!-\/:-@[-`{-~]/.test(line[at + 1] || '')) { out += line[at + 1]; at += 2; continue; }
+        if (char === '\\' && line[at + 1] === '(') {
+          const close = line.indexOf('\\)', at + 2);
+          if (close >= 0) { text += line.slice(at, close + 2); at = close + 2; continue; }
+        }
+        if (char === '\\' && /[!-\/:-@[-`{-~]/.test(line[at + 1] || '')) { text += line[at + 1]; at += 2; continue; }
+        if (char === '&') {
+          const entity = FALLBACK_ENTITY.exec(line.slice(at));
+          const decoded = entity && fallbackEntity(entity[1]);
+          if (decoded !== null && decoded !== undefined) { text += decoded; at += entity[0].length; continue; }
+        }
         if (char === '`') {
           const run = /^`+/.exec(line.slice(at))[0];
           const close = new RegExp(`(?<!\`)${run}(?!\`)`).exec(line.slice(at + run.length));
-          if (close) { const end = at + run.length + close.index + run.length; out += line.slice(at, end); at = end; continue; }
-          out += run; at += run.length; continue;
+          if (close) { const end = at + run.length + close.index + run.length; text += line.slice(at, end); at = end; continue; }
+          text += run; at += run.length; continue;
         }
-        out += char; at++;
+        text += char; at++;
       }
-      return out;
-    }).join('\n');
+      out.push(text);
+    }
+    return out.join('\n');
   }
   /**
    * The provider's own outline of a shell turn's work, in its order: what the model said between

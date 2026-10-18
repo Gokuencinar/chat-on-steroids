@@ -73,9 +73,15 @@ function Get-AppCatalogIdentity($item) {
   $nativeId = ''; $targetPath = ''
   try { $value = $item.ExtendedProperty('System.AppUserModel.ID'); if ($value -is [string]) { $nativeId = $value } } catch { }
   try { $value = $item.ExtendedProperty('System.Link.TargetParsingPath'); if ($value -is [string]) { $targetPath = $value } } catch { }
-  if (!$targetPath -and [IO.Path]::IsPathRooted($launchId) -and $launchId.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase)) { $targetPath = $launchId }
-  if ($targetPath -and $targetPath.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::IsPathRooted($targetPath)) {
-    try { $targetPath = [IO.Path]::GetFullPath($targetPath) } catch { $targetPath = '' }
+  # Real Shell.Application catalogs also contain virtual AppsFolder identities and URLs.
+  # IsPathRooted throws on invalid native characters: inspect only absolute DOS/UNC
+  # executable paths and leave every virtual shell id as a catalog-only identity.
+  if (!$targetPath -and $launchId -match '^(?:[A-Za-z]:[\\/]|\\\\)' -and $launchId.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase)) { $targetPath = $launchId }
+  if ($targetPath -and $targetPath.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase) -and $targetPath -match '^(?:[A-Za-z]:[\\/]|\\\\)') {
+    try { $targetPath = [IO.Path]::GetFullPath($targetPath) }
+    catch [System.ArgumentException] { $targetPath = '' }
+    catch [System.NotSupportedException] { $targetPath = '' }
+    catch [System.IO.PathTooLongException] { $targetPath = '' }
   } else { $targetPath = '' }
   $id = if ($nativeId) { $nativeId } elseif ($targetPath) { $targetPath.ToLowerInvariant() } else { $launchId }
   if ([string]::IsNullOrWhiteSpace($id) -or $id.Length -gt 2048) { return $null }

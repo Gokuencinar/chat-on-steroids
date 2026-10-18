@@ -9,9 +9,15 @@ export const RELEASE_FILES = [
   'Chat-On-Steroids-Setup-x64.exe',
   'Chat-On-Steroids-Extension.zip',
   'Chat-On-Steroids-Native-Sources.tar.gz',
-  'Actualizar-ChatOnSteroids.cmd'
+  'Actualizar-ChatOnSteroids.cmd',
+  'Chat-On-Steroids-Firefox.xpi',
+  'firefox-updates.json'
 ];
 const EXTENSION = 'Chat-On-Steroids-Extension.zip';
+const FIREFOX = 'Chat-On-Steroids-Firefox.xpi';
+const FIREFOX_UPDATES = 'firefox-updates.json';
+const FIREFOX_ID = 'companion@chatonsteroids.app';
+const FORK_RELEASES = 'https://github.com/Gokuencinar/chat-on-steroids/releases';
 
 function sha256(file) {
   return new Promise((resolve, reject) => {
@@ -39,13 +45,53 @@ export async function verifyReleaseAssets({ dir, tag }) {
   }
   const wanted = tag.replace(/^v/, '');
   const extension = path.join(dir, EXTENSION);
+  let chromiumStamp = '';
   if (existsSync(extension)) {
     const entries = unzipSync(readFileSync(extension));
     const stamp = entries['build-stamp.txt'] ? strFromU8(entries['build-stamp.txt']).trim() : '';
+    chromiumStamp = stamp;
     if (!stamp) problems.push(`${EXTENSION} is missing build-stamp.txt.`);
     const manifest = entries['manifest.json'] ? JSON.parse(strFromU8(entries['manifest.json'])) : null;
     const version = manifest?.version ?? null;
     if (version !== wanted) problems.push(`The extension in ${EXTENSION} is version ${version ?? 'unknown'}, not ${wanted}.`);
+  }
+  // Firefox installs what firefox-updates.json names, after checking its hash: both must be this tag's.
+  const firefox = path.join(dir, FIREFOX);
+  const updates = path.join(dir, FIREFOX_UPDATES);
+  if (existsSync(firefox) && existsSync(updates)) {
+    let manifest = null;
+    let firefoxStamp = '';
+    let hasSignatureMetadata = false;
+    try {
+      const entries = unzipSync(readFileSync(firefox));
+      manifest = entries['manifest.json'] ? JSON.parse(strFromU8(entries['manifest.json'])) : null;
+      firefoxStamp = entries['build-stamp.txt'] ? strFromU8(entries['build-stamp.txt']).trim() : '';
+      // AMO publishes either its classic JAR signature or COSE metadata.
+      // These markers detect accidentally publishing an unsigned ZIP; they are
+      // not a cryptographic verification of Mozilla's signature (Firefox does that).
+      const names = new Set(Object.keys(entries).map(name => name.toLowerCase()));
+      hasSignatureMetadata =
+        (names.has('meta-inf/mozilla.rsa') && names.has('meta-inf/mozilla.sf') && names.has('meta-inf/manifest.mf')) ||
+        (names.has('meta-inf/cose.sig') && names.has('meta-inf/cose.manifest'));
+    } catch { /* Report a malformed XPI without crashing the release-verification job. */ }
+    const version = manifest?.version ?? null;
+    if (version !== wanted) problems.push(`The add-on in ${FIREFOX} is version ${version ?? 'unknown'}, not ${wanted}.`);
+    if (!firefoxStamp) problems.push(`${FIREFOX} is missing build-stamp.txt.`);
+    else if (chromiumStamp && firefoxStamp !== chromiumStamp)
+      problems.push(`${FIREFOX} does not match the Chromium extension's build stamp.`);
+    if (!hasSignatureMetadata) problems.push(`${FIREFOX} has no Mozilla signature metadata.`);
+    // A valid XPI can still silently update to upstream unless the signed
+    // package's own update_url points to the fork's published update manifest.
+    if (manifest && (manifest.browser_specific_settings?.gecko?.id !== FIREFOX_ID ||
+        manifest.browser_specific_settings.gecko.update_url !== `${FORK_RELEASES}/latest/download/${FIREFOX_UPDATES}`))
+      problems.push(`${FIREFOX} does not identify the fork add-on and its update URL.`);
+    let offered = [];
+    try { offered = JSON.parse(readFileSync(updates, 'utf8')).addons?.[FIREFOX_ID]?.updates ?? []; } catch { /* reported below */ }
+    const hash = `sha256:${await sha256(firefox)}`;
+    if (!Array.isArray(offered) || !offered.some(update => update.version === wanted && update.update_hash === hash &&
+        update.update_link === `${FORK_RELEASES}/download/v${wanted}/${FIREFOX}`)) {
+      problems.push(`${FIREFOX_UPDATES} does not offer ${FIREFOX} of ${tag} with its checksum.`);
+    }
   }
   return problems;
 }

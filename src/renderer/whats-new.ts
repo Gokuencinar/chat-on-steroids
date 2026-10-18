@@ -14,6 +14,16 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.46': {
+    lead: () => t('Projects on a server, Skills and files anywhere in the composer, and a repair for Mac permissions.'),
+    highlights: [
+      { icon: 'i-terminal', title: () => t('Projects on a server'), text: () => t('Add a folder over SSH; ChatGPT reads, edits and runs commands there with your own SSH setup.') },
+      { icon: 'i-skill', title: () => t('/ and @ anywhere'), text: () => t('Pick a Skill with / or a project file with @ at any point in a message.') },
+      { icon: 'i-retry', title: () => t('Fresh turns for long work'), text: () => t('Long work continues in a fresh turn every 30 minutes, so it no longer breaks after about 40 minutes.') },
+      { icon: 'i-check-circle', title: () => t('Approvals in the app'), text: () => t("Answer ChatGPT's tool approval cards with Deny or Allow once, right in the app.") },
+      { icon: 'i-skill', title: () => t('Install all ECC Skills together'), text: () => t('Choose the 8-workflow pack or confirm the complete 33-Skill installation from one ECC card.') }
+    ]
+  },
   '2.1.44': {
     lead: () => t('ECC All Workflows now offers a complete one-click pack with your 25 verified ECC Skills.'),
     highlights: [
@@ -74,7 +84,7 @@ const RELEASES: Readonly<Record<string, Release>> = {
       { icon: 'i-browser', title: () => t('Background chats in a tab group'), text: () => t('Background chats can stay in one collapsed tab group in your browser window instead of their own window.') },
       { icon: 'i-git-diff', title: () => t('Workers in their own Git copy'), text: () => t('When you turn it on, each new worker gets its own Git worktree and branch, away from your checkout.') },
       { icon: 'i-chat', title: () => t('Dictation on Windows'), text: () => t('The microphone button turns your speech into text in the message box, and you send it when you\'re ready.') },
-      { icon: 'i-plug', title: () => t('Rename your connectors'), text: () => t('Chat On Steroids apps you rename in ChatGPT keep working.') }
+      { icon: 'i-plug', title: () => t('Rename your plugins'), text: () => t('Chat On Steroids apps you rename in ChatGPT keep working.') }
     ]
   },
   '2.1.34': {
@@ -83,7 +93,7 @@ const RELEASES: Readonly<Record<string, Release>> = {
       { icon: 'i-target', title: () => t('Goal on every plan'), text: () => t('On plans without a model picker, such as Free, Goal and Loop follow-ups use the chat\'s current model instead of failing.') },
       { icon: 'i-steps', title: () => t('Compact & Resume in Projects'), text: () => t('Moving a chat inside a ChatGPT Project to a new chat now completes, and the new chat stays in that Project.') },
       { icon: 'i-browser', title: () => t('A background window that stays'), text: () => t('Background chats keep using the same window after the extension updates or reloads.') },
-      { icon: 'i-plug', title: () => t('Clearer connector hints'), text: () => t('When ChatGPT calls a tool its connector doesn\'t have, the result names the connector that has it.') },
+      { icon: 'i-plug', title: () => t('Clearer plugin hints'), text: () => t('When ChatGPT calls a tool its plugin doesn\'t have, the result names the plugin that has it.') },
       { icon: 'i-terminal', title: () => t('Fewer repeated commands'), text: () => t('When ChatGPT starts a command that is still running in that chat, the result points it to the running one.') }
     ]
   },
