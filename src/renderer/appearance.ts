@@ -36,6 +36,11 @@ export function applyAppearance(theme: AppearanceTheme, settings?: AppearanceSet
   for (const listener of appearanceListeners) listener();
 }
 
+/** A visual preset must never change the independently chosen sidebar layout. */
+export function appearanceWithPreset(style: AppearancePreset, current: AppearanceSettings): AppearanceSettings {
+  return { ...presetAppearance(style), sidebarLayout: current.sidebarLayout };
+}
+
 /** Only the in-progress form edit is local; the existing Settings queue owns persistence. */
 export function initAppearance(save: (patch: { theme?: AppearanceTheme; appearance?: AppearanceSettings }) => void): { apply(ui: UiPrefs): void } {
   const panel = $('appearancePanel');
@@ -87,7 +92,7 @@ export function initAppearance(save: (patch: { theme?: AppearanceTheme; appearan
     if (!button) return;
     const id = button.dataset.preset as AppearancePreset;
     editing = false;
-    current = presetAppearance(id);
+    current = appearanceWithPreset(id, current);
     theme = id === 'win95' || id === 'solar' ? 'light' : 'dark';
     paint();
     save({ theme, appearance: current });
@@ -100,6 +105,7 @@ export function initAppearance(save: (patch: { theme?: AppearanceTheme; appearan
     }
     $<HTMLSelectElement>('appearanceTheme').value = theme;
     $<HTMLSelectElement>('appearanceFont').value = current.font;
+    $<HTMLSelectElement>('appearanceSidebarLayout').value = current.sidebarLayout;
     $<HTMLInputElement>('appearanceSize').value = String(current.fontSize);
     $('appearanceSizeValue').textContent = `${current.fontSize} px`;
     $<HTMLInputElement>('appearanceContrast').value = String(current[theme].contrast);
@@ -127,6 +133,7 @@ export function initAppearance(save: (patch: { theme?: AppearanceTheme; appearan
     } else if (control.id === 'appearanceSize') current = { ...current, fontSize: Number(control.value) };
     else if (control.id === 'appearanceContrast') current = { ...current, [theme]: { ...current[theme], contrast: Number(control.value) } };
     else if (control.id === 'appearanceFont') current = { ...current, font: control.value as AppearanceSettings['font'] };
+    else if (control.id === 'appearanceSidebarLayout') current = { ...current, sidebarLayout: control.value as AppearanceSettings['sidebarLayout'] };
     else if (control.id === 'appearanceTranslucent') current = { ...current, translucentSidebar: (control as HTMLInputElement).checked };
     else return false;
     paint();
@@ -153,7 +160,8 @@ export function initAppearance(save: (patch: { theme?: AppearanceTheme; appearan
     }
   });
   $('appearanceReset').addEventListener('click', () => {
-    editing = false; current = defaultAppearance(); paint(); save({ appearance: current });
+    // Colors and typography only: the sidebar keeps the layout the person chose.
+    editing = false; current = { ...defaultAppearance(), sidebarLayout: current.sidebarLayout }; paint(); save({ appearance: current });
   });
   return { apply(ui) {
     if (editing) return;

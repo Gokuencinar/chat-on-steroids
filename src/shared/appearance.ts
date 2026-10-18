@@ -1,5 +1,7 @@
 /** Saved appearance is presentation only. Theme remains the existing ui.theme choice. */
 export const APPEARANCE_FONTS = ['system', 'sans', 'serif', 'mono'] as const;
+/** Both sidebar arrangements are available for each of the nine fork appearance presets. */
+export const SIDEBAR_LAYOUTS = ['projects', 'inbox'] as const;
 export const APPEARANCE_STYLES = [
   'classic', 'cyberpunk', 'gamer', 'futuristic', 'win95',
   'terminal', 'synthwave', 'midnight', 'solar'
@@ -20,18 +22,19 @@ export interface AppearanceSettings {
   font: typeof APPEARANCE_FONTS[number];
   fontSize: number;
   translucentSidebar: boolean;
+  sidebarLayout: typeof SIDEBAR_LAYOUTS[number];
 }
 export function defaultAppearance(): AppearanceSettings {
   return {
     style: 'classic',
     light: { background: '#f4f4f5', sidebar: '#e9edf2', accent: '#486f9d', contrast: 45 },
     dark: { background: '#181818', sidebar: '#1a2129', accent: '#b0cbed', contrast: 60 },
-    font: 'system', fontSize: 14, translucentSidebar: true
+    font: 'system', fontSize: 14, translucentSidebar: true, sidebarLayout: 'projects'
   };
 }
 
 /** Complete editable palettes; CSS owns only the decorative shape of each style. */
-const PRESETS: Record<Exclude<AppearancePreset, 'classic'>, Omit<AppearanceSettings, 'style'>> = {
+const PRESETS: Record<Exclude<AppearancePreset, 'classic'>, Omit<AppearanceSettings, 'style' | 'sidebarLayout'>> = {
   cyberpunk: {
     light: { background: '#fff0fb', sidebar: '#f3d9fd', accent: '#a00086', contrast: 82 },
     dark: { background: '#090516', sidebar: '#210d35', accent: '#ff35cb', contrast: 95 },
@@ -77,12 +80,12 @@ const PRESETS: Record<Exclude<AppearancePreset, 'classic'>, Omit<AppearanceSetti
 /** New mutable palettes on every selection; edits cannot modify the shared catalog. */
 export function presetAppearance(style: AppearancePreset): AppearanceSettings {
   const source = style === 'classic' ? defaultAppearance() : PRESETS[style];
-  return { ...source, light: { ...source.light }, dark: { ...source.dark }, style };
+  return { ...source, light: { ...source.light }, dark: { ...source.dark }, style, sidebarLayout: 'projects' };
 }
 
 /** Compatibility entry point for the existing Cyberpunk button and callers. */
 export function cyberpunkAppearance(current = defaultAppearance()): AppearanceSettings {
-  return { ...current, ...presetAppearance('cyberpunk') };
+  return { ...current, ...presetAppearance('cyberpunk'), sidebarLayout: current.sidebarLayout };
 }
 
 /** Field-wise three-way merge, so an unrelated save cannot undo another window's colors. */
@@ -100,7 +103,8 @@ export function mergeAppearance(live: AppearanceSettings | undefined, base: Appe
   return { style: wanted.style === undefined ? current.style : pick(current.style ?? 'classic', before.style ?? 'classic', wanted.style),
     light: palette('light'), dark: palette('dark'), font: pick(current.font, before.font, wanted.font),
     fontSize: pick(current.fontSize, before.fontSize, wanted.fontSize),
-    translucentSidebar: pick(current.translucentSidebar, before.translucentSidebar, wanted.translucentSidebar) };
+    translucentSidebar: pick(current.translucentSidebar, before.translucentSidebar, wanted.translucentSidebar),
+    sidebarLayout: pick(current.sidebarLayout, before.sidebarLayout, wanted.sidebarLayout) };
 }
 
 function channels(hex: string): number[] {

@@ -3,8 +3,20 @@ import { appearanceSchema } from '../src/main/appearance-schema.js';
 import { APPEARANCE_STYLES, cyberpunkAppearance, defaultAppearance, mergeAppearance,
   mixColor, paletteTokens, presetAppearance, contrastRatio, readableInk } from '../src/shared/appearance.js';
 import { titleBarOverlayForTheme, windowBackgroundForTheme } from '../src/main/window-layout.js';
+import { appearanceWithPreset } from '../src/renderer/appearance.js';
 
 describe('custom appearance', () => {
+  it('preserves Projects or Inbox across every visual preset while applying the entire new palette', () => {
+    for (const sidebarLayout of ['projects', 'inbox'] as const) {
+      let current = { ...defaultAppearance(), sidebarLayout };
+      for (const style of APPEARANCE_STYLES) {
+        current = appearanceWithPreset(style, current);
+        expect(current.sidebarLayout).toBe(sidebarLayout);
+        expect(current).toEqual({ ...presetAppearance(style), sidebarLayout });
+        expect(appearanceSchema.safeParse(current).success).toBe(true);
+      }
+    }
+  });
   it('retains a concurrent skin change when an older window saves only its color preferences', () => {
     const base = defaultAppearance(), live = cyberpunkAppearance(base), wanted = defaultAppearance();
     delete wanted.style;
@@ -178,6 +190,19 @@ describe('custom appearance', () => {
     expect(merged.font).toBe('serif'); expect(merged.fontSize).toBe(18);
     expect(mergeAppearance(live, undefined, undefined)).toBe(live);
     expect(base).toEqual(defaultAppearance());
+  });
+
+  it('opens on the Projects sidebar for saves without a layout or with a retired one, and merges the layout per field', () => {
+    const old: Record<string, unknown> = { ...defaultAppearance() };
+    delete old.sidebarLayout;
+    expect(appearanceSchema.parse(old).sidebarLayout).toBe('projects');
+    // 'status' was a concept variant that never shipped; it reads as the default tree.
+    for (const bad of ['status', 'classic', 1, null]) expect(appearanceSchema.parse({ ...old, sidebarLayout: bad }).sidebarLayout).toBe('projects');
+    expect(appearanceSchema.parse({ ...old, sidebarLayout: 'inbox' }).sidebarLayout).toBe('inbox');
+    const base = defaultAppearance(), live = { ...defaultAppearance(), sidebarLayout: 'inbox' as const };
+    // A stale window saving its font keeps the layout another window chose.
+    expect(mergeAppearance(live, base, { ...base, font: 'mono' })).toMatchObject({ sidebarLayout: 'inbox', font: 'mono' });
+    expect(mergeAppearance(base, base, live)!.sidebarLayout).toBe('inbox');
   });
 
   it('uses the custom sidebar for native caption contrast and the custom page for reload backing', () => {

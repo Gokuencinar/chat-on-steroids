@@ -647,7 +647,7 @@ Load command 11
     const publish = yamlFile('.github/workflows/publish.yml');
     const appVersion = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as { version: string };
     expect(publish.on.push.tags).toEqual([`v${appVersion.version}`]);
-    expect(publish.on.push.tags).toEqual(['v2.1.46']);
+    expect(publish.on.push.tags).toEqual(['v2.1.47']);
     const sign = publish.jobs['firefox-addon'];
     // Only sign after the Windows candidate passes: AMO versions cannot be re-signed.
     expect(sign?.needs).toEqual(['preflight', 'candidate']);

@@ -68,6 +68,12 @@ function Release-AppCom($value) {
   }
 }
 
+# AppsFolder identifiers are shell IDs, not always paths; Windows PowerShell 5.1 throws from
+# IsPathRooted on characters such as "<", and one such item aborted the whole catalog (#1590).
+function Test-RootedPath([string]$path) {
+  try { return [IO.Path]::IsPathRooted($path) } catch { return $false }
+}
+
 function Get-AppCatalogIdentity($item) {
   $launchId = [string]$item.Path
   $nativeId = ''; $targetPath = ''
