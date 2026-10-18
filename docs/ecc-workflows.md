@@ -66,7 +66,7 @@ CoS candidate. Exclusion does not mean every remaining Skill is broken. Examples
 `agentic-engineering` (hard-coded model families) and `security-review` (requires
 additional platform-specific review before import).
 
-The managed Skills library currently supports **64 installed Skills at once**.
+The managed Skills library in CoS 2.1.47 supports **128 installed Skills at once**.
 This cap applies to managed imports, not the separately bounded discovery of
 project/user/external Skills. Each vetted ECC Skill is imported manually
 into the same managed library as other CoS Skills. Its source index is generated
@@ -130,7 +130,7 @@ explicit installation modes:
 - **Install complete ECC pack (33 Skills):** the new `ecc-complete-pack` action
   displays a confirmation dialog before installing the eight workflows **plus
   all 25 source-pinned compatible ECC Skills** listed above. The dialog shows
-  how many Skills are missing and the available slots in the 64-Skill library.
+  how many Skills are missing and the available slots in the 128-Skill library.
   It does not silently install anything when merely opening the ECC page.
 
 These are the eight native CoS workflow commands:

@@ -51,12 +51,14 @@ foreach ($type in @('skills','workflows')) {
     Require ($actual.Count -eq $expected.Count -and @($actual | Where-Object { !$_.PSIsContainer -or !$seen.ContainsKey($_.Name) }).Count -eq 0) ('Unexpected package directory contents: ' + $type)
 }
 $target = Join-Path $ProfileRoot 'skills'
+# Keep the independent opt-in importer aligned with src/shared/skills.ts MAX_SKILLS.
+$maxSkills = 128
 Require (Test-Path -LiteralPath $ProfileRoot -PathType Container) 'Open CoS once before importing its Skills'
 Regular $ProfileRoot $true
 if (Test-Path -LiteralPath $target) { Regular $target $true }
 $existing = if(Test-Path -LiteralPath $target) { @(Get-ChildItem -LiteralPath $target -Directory -Force) } else { @() }
 $new = @($entries | Where-Object { !(Test-Path -LiteralPath (Join-Path $target ([string]$_.id))) })
-Require (($existing.Count + $new.Count) -le 64) ('Insufficient capacity: ' + $existing.Count + ' already installed, ' + $new.Count + ' missing, maximum 64')
+Require (($existing.Count + $new.Count) -le $maxSkills) ('Insufficient capacity: ' + $existing.Count + ' already installed, ' + $new.Count + ' missing, maximum ' + $maxSkills)
 Write-Host ('ECC package verified: 25 Skills + 8 workflows + /ecc-all. New: ' + $new.Count + '; preserved: ' + (34 - $new.Count))
 if (!$ConfirmInstall) {
     Write-Host 'Preview only. Re-run with -ConfirmInstall after explicit user approval.'

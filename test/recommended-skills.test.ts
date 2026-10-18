@@ -121,7 +121,14 @@ it('adds only missing ECC Skills after the original 8-pack and preserves customi
   } finally { await removeTempDir(customRoot); }
 });
 
-it('refuses the complete pack before any write if 33 imports cannot fit the 64-Skill cap', async () => {
+it('keeps the opt-in Windows ECC importer aligned with the managed Skills capacity', async () => {
+  const importer = await fs.readFile(path.join(process.cwd(), 'scripts', 'import-ecc-pack.ps1'), 'utf8');
+  const cap = /\$maxSkills\s*=\s*(\d+)/.exec(importer);
+  expect(cap?.[1]).toBe(String(MAX_SKILLS));
+  expect(importer).toContain('($existing.Count + $new.Count) -le $maxSkills');
+});
+
+it('refuses the complete pack before any write if 33 imports cannot fit the managed Skill cap', async () => {
   for (let i = 0; i < MAX_SKILLS - 32; i++) {
     const id = `my-${String(i).padStart(2, '0')}`;
     const folder = path.join(root, 'skills', id);

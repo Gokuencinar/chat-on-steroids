@@ -11,6 +11,7 @@
   and Firefox origin selection fixes. Unmerged PRs are not included.
 - Keep the fork's nine themes, ECC v2.2.3 (25 reviewed Skills + 8 workflows
   + `/ecc-all`), three dictation backends and reversible long-paste preview.
+  Match the new 128-Skill capacity in the independent, opt-in Windows ECC importer.
 - Prepare hash-verified Windows x64 installer and the new local updater
   `Actualizar-CoS-ECC-Skills-Apariencias-2.1.47.cmd` without changing user
   profiles or running installation. See `docs/release-notes/v2.1.47.md`.
