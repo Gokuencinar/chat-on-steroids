@@ -505,6 +505,8 @@
 .usage-status-line > .ico { flex: none; width: 16px; height: 16px; margin-top: 2px; font-size: 16px; }
 .usage-status { line-height: 1.5; margin: 0; }
 .usage-summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin-bottom: 34px; }
+/* Until usage has loaded (or when it could not be read) there is nothing to sum up: no empty box. */
+.usage-summary:empty, .usage-heatmap-surface:has(> .usage-heatmap:empty) { display: none; }
 .usage-summary > div { display: grid; place-content: center; gap: 7px; min-height: 116px; padding: 16px 12px; text-align: center; }
 .usage-summary > div + div { border-inline-start: 1px solid var(--line); }
 .usage-summary strong { font-size: calc(24px * var(--text-scale, 1)); font-weight: 600; letter-spacing: -.55px; line-height: 1.15; font-variant-numeric: tabular-nums; }
