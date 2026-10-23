@@ -29,7 +29,7 @@ app.whenReady().then(async () => {
     });
     const state = {config,hasApiKey:false,hasGoalKey:false,resolvedBinary:null,
       status:{state:'disconnected',surfaces:[]},bridge:{running:false,paired:false,present:false},
-      update:{current:params.get('version')||'2.1.44',latest:null,stage:'idle'}};
+      update:{current:params.get('version')||'2.1.45',latest:null,stage:'idle'}};
     const ok=data=>Promise.resolve({ok:true,data});
     window.seenCalls=0; window.openedLinks=[];
     window.api=new Proxy({getState:()=>ok(state),getLog:()=>ok([]),listProjects:()=>ok([]),
@@ -124,7 +124,7 @@ app.whenReady().then(async () => {
     }
 
     // German, the longest of the catalogs here: translated, nothing cut, the actions in view.
-    await open('lang=de&seen=2.1.43&version=2.1.44');
+    await open('lang=de&seen=2.1.44&version=2.1.45');
     await until(`document.getElementById('whatsNewDialog').open`);
     await pause(1100);
     const de=await js(`(()=>{const list=document.getElementById('whatsNewList'),a=document.querySelector('.whats-new-actions').getBoundingClientRect();
