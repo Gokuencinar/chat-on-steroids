@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.1.51] — Upstream 2026-10-25 post-2.1.45 merge snapshot
+
+- Integrate official upstream `main` at
+  `d06a37bceb4bf487520577a559aba0f15f056975` (October 25, 2026,
+  14:48 Europe/Madrid): 26 merged PRs after the stable tag v2.1.45.
+- Settings backup/restore, opt-in phone notifications through ntfy, opt-in
+  project secrets shielding, HTML chat export, high-contrast accents,
+  approval-card details, conflict-resolution helper, browser visibility
+  diagnostics and improved browser selection.
+- Improve fast path of reply recording, Core plugin refresh targeting,
+  queued-input and Stop/Goal recovery, wake-aware silence tests, polling
+  timeouts, project-route ownership and agent/workspace UX.
+- Preserve fork-specific nine appearance styles, ECC 2.2.3 with 25 vetted
+  Skills and eight workflows plus `/ecc-all`, 128-Skill limit, three
+  dictation routes, compact-paste and fork update/release URLs.
+- Add missing official translation keys without overwriting fork values;
+  exclude unmerged upstream PRs, including official release-candidate #1849.
+- Deliver SHA-pinned local updater
+  `Actualizar-CoS-ECC-Skills-Apariencias-2.1.51.cmd` and Windows x64 NSIS
+  build without closing the running app, installing or publishing.
+
+
 ## [2.1.50] — Official v2.1.45 and merged fixes through 366404c1
 
 - Integrate official stable v2.1.45 (October 22, 2026) and five subsequent

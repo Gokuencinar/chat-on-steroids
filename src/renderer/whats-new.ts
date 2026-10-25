@@ -14,6 +14,15 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.51': {
+    lead: () => [t('Settings backups'), t('Phone notifications'), t('High contrast')].join(' · '),
+    highlights: [
+      { icon: 'i-download', title: () => t('Settings backups'), text: () => t('Export settings') },
+      { icon: 'i-bell', title: () => t('Phone notifications'), text: () => t('Through ntfy, a free notification app.') },
+      { icon: 'i-shield', title: () => t('Hide secrets from ChatGPT'), text: () => t('Hide secrets from ChatGPT') },
+      { icon: 'i-file-text', title: () => t('Export as HTML'), text: () => t('HTML export saves a whole session to a file') }
+    ]
+  },
   '2.1.50': {
     lead: () => t('Chat groups, bookmarks, drafts that wait for you, and a better Review.'),
     highlights: [

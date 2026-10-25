@@ -1057,18 +1057,38 @@ var CLF_DOM = (() => {
       const clone = node.cloneNode(true);
       for (const drop of clone.querySelectorAll('button, kbd, svg, script, style, [aria-hidden="true"]')) drop.remove();
       const lines = [];
-      const block = element => element.closest('div, p, li, h1, h2, h3, h4, h5, h6');
+      // The shared data is a <dl> (2026-10-25): a label and its value share one grid row, so each
+      // term and definition is a block of its own, and a value follows its label as "label: value".
+      // A term or value keeps what it wraps (a div inside a dd), so it is chosen before a plain block.
+      const block = element => element.closest('dt, dd') || element.closest('div, p, li, h1, h2, h3, h4, h5, h6');
       const groups = new Map();
+      // Inside one term or value, text from two separate block wrappers stays two words.
+      const wrapper = new Map();
       const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const owner = node.parentElement && block(node.parentElement);
         if (!owner) continue;
-        groups.set(owner, (groups.get(owner) || '') + node.textContent);
+        const inner = node.parentElement.closest('div, p, li, h1, h2, h3, h4, h5, h6');
+        const part = owner.contains(inner) ? inner : owner;
+        const gap = wrapper.has(owner) && wrapper.get(owner) !== part ? ' ' : '';
+        wrapper.set(owner, part);
+        groups.set(owner, (groups.get(owner) || '') + gap + node.textContent);
       }
-      for (const text of groups.values()) {
+      const push = line => { if (line && lines.at(-1) !== line && lines.length < 8) lines.push(line); };
+      // A label waits for the value of its own row; a second label, another row or any other block
+      // shows it alone. A pair longer than a line keeps label and value on lines of their own.
+      let term = null;
+      for (const [owner, text] of groups) {
         const line = text.replace(/\s+/g, ' ').trim().slice(0, 300);
-        if (line && lines.at(-1) !== line && lines.length < 8) lines.push(line);
+        if (!line) continue;
+        const pairs = owner.tagName === 'DD' && term && term.row === owner.parentElement;
+        if (term && !pairs) push(term.line);
+        if (owner.tagName === 'DT') { term = { line, row: owner.parentElement }; continue; }
+        if (pairs && term.line.length + 2 + line.length <= 300) push(`${term.line}: ${line}`);
+        else { if (pairs) push(term.line); push(line); }
+        term = null;
       }
+      if (term) push(term.line);
       return { node, lines, allow: approvalButton(node, 'allow') !== null };
     }, null);
   }
@@ -2953,6 +2973,13 @@ var CLF_DOM = (() => {
   const connectorNames = () => [...(ownConnectors || PLAIN_CONNECTORS)];
   /** The Plugins connector of any computer: it only selects that connector's larger action limits. */
   const pluginsConnectorName = (name) => name === PLAIN_CONNECTORS[2] || SUFFIXED_CONNECTOR.exec(typeof name === 'string' ? name : '')?.[1] === 'Plugins';
+  /** Multi-app Core enrollment: undefined means one/no proven ID; null means ambiguous. */
+  function firstEnrollmentAppId(proven, connectorName) {
+    if (proven.length <= 1) return undefined;
+    const named = proven.filter(app => app.name === connectorName);
+    if (named.length !== 1 || ownApps.filter(app => app.appId === named[0].appId).length !== 1) return null;
+    return named[0].appId;
+  }
 
   /** Observed ChatGPT Plugins settings surface. Missing/ambiguous structure is not proof. */
   async function pluginRefreshView(connectorName, expectedTools = [], expectedAppId = null) {
@@ -2989,7 +3016,12 @@ var CLF_DOM = (() => {
    */
   function ownSnapshot(snapshot, connectorName) {
     const proven = provenAppsFor(connectorName);
-    return proven !== null && (proven.length ? proven.some(app => app.appId === snapshot.appId) : snapshot.connectorName === connectorName);
+    if (proven === null) return false;
+    // The detail page must retain the same unique first-enrollment target elected in the
+    // installed list. Otherwise an unbound request could accept a different proven Core ID.
+    const target = firstEnrollmentAppId(proven, connectorName);
+    return target !== null && (target ? snapshot.appId === target : proven.length
+      ? proven.some(app => app.appId === snapshot.appId) : snapshot.connectorName === connectorName);
   }
   function pluginInstalledButtons(connectorName, expectedAppId = null, expectedSurface = null) {
     // Native links name their exact App Id, even when a fresh provider rename has not reached
@@ -3010,6 +3042,12 @@ var CLF_DOM = (() => {
           (!proven.length && connectorNames()[surfaceAt] !== connectorName))) return null;
     }
     if (proven === null) return null;
+    // A surface can retain several real, still-installed App IDs (for example an older Core,
+    // this Mac's Core and a separately named OCX). All are valid sightings, but they are not
+    // interchangeable refresh targets. The caller's current connector name must identify one
+    // proven App ID; only a previously enrolled exact ID can bypass this first-enrollment rule.
+    const namedTargetId = expectedAppId === null ? firstEnrollmentAppId(proven, connectorName) : undefined;
+    if (namedTargetId === null) return null;
     const names = [connectorName, ...proven.map(app => app.name).filter(Boolean)];
     const named = node => names.includes(text(node));
     return safe(() => {
@@ -3026,15 +3064,16 @@ var CLF_DOM = (() => {
             const route = /^\/settings\/plugins-settings\/plugin_(asdk_app_[a-zA-Z0-9_-]+)$/.exec(url.pathname);
             if (url.origin !== location.origin || !route || url.hash) return false;
             if (expectedAppId !== null && route[1] !== expectedAppId) return false;
+            if (namedTargetId !== undefined) return route[1] === namedTargetId;
             if (proven.length) return proven.some(app => app.appId === route[1]);
             if (expectedAppId !== null) return true;
           }
-          if (expectedAppId !== null) return false; // An enrolled observation needs the link's exact ID, never a name-only button.
+          if (expectedAppId !== null || namedTargetId !== undefined) return false; // Once an exact ID is known, name-only buttons cannot prove its identity.
           return [...button.querySelectorAll('*')].some(node => !node.children.length && named(node));
         });
         return rows.length ? rows : null;
       }
-      if (expectedAppId !== null) return null; // Legacy rows cannot prove a native installed App Id.
+      if (expectedAppId !== null || namedTargetId !== undefined) return null; // Legacy rows cannot prove an exact installed App Id.
       const panels = [...document.querySelectorAll('[role="tabpanel"]')].filter(panel => panel.getClientRects().length > 0 &&
         (panel.querySelector('[data-testid="plugin-icon-wrapper"]') || panel.querySelector('a[href="/plugins"]')));
       if (panels.length !== 1) return null;
@@ -3588,6 +3627,23 @@ var CLF_DOM = (() => {
     return selected && closed && stillCurrent();
   }
 
+  /**
+   * Whether ChatGPT's sidebar lists this Project (#1759): true or false only when its Projects
+   * section is open, the section that holds the New project control. Every Project has a row there,
+   * collapsed or not, naming its id (measured 2026-10-23). A closed sidebar or a collapsed section
+   * lists nothing and proves nothing, so the answer is then null.
+   */
+  function sidebarListsProject(id) {
+    return safe(() => {
+      const wanted = String(id || '').toLowerCase();
+      const sections = [...document.querySelectorAll('[data-app-action-sidebar-section]')]
+        .filter(section => section.querySelector('[data-app-action-sidebar-project-create]'));
+      if (sections.length !== 1 || sections[0].getAttribute('data-app-action-sidebar-section-collapsed') !== 'false') return null;
+      return [...sections[0].querySelectorAll('[data-app-action-sidebar-project-id]')]
+        .some(row => row.getAttribute('data-app-action-sidebar-project-id').toLowerCase() === wanted);
+    }, null);
+  }
+
   function projectHomeId(pathname = location.pathname) {
     return /^\/g\/(g-p-[0-9a-f]{32})(?:-[^/]+)?\/project\/?$/i.exec(pathname)?.[1]?.toLowerCase() || null;
   }
@@ -3833,6 +3889,7 @@ var CLF_DOM = (() => {
     projectIdsShown,
     fillProjectName,
     projectHomeId,
+    sidebarListsProject,
     enterProject,
     visibleModelSelection,
     inspectModelSettings,
