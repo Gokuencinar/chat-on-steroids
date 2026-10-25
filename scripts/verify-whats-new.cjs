@@ -29,7 +29,7 @@ app.whenReady().then(async () => {
     });
     const state = {config,hasApiKey:false,hasGoalKey:false,resolvedBinary:null,
       status:{state:'disconnected',surfaces:[]},bridge:{running:false,paired:false,present:false},
-      update:{current:params.get('version')||'2.1.45',latest:null,stage:'idle'}};
+      update:{current:params.get('version')||'2.1.51',latest:null,stage:'idle'}};
     const ok=data=>Promise.resolve({ok:true,data});
     window.seenCalls=0; window.openedLinks=[];
     window.api=new Proxy({getState:()=>ok(state),getLog:()=>ok([]),listProjects:()=>ok([]),
@@ -124,7 +124,7 @@ app.whenReady().then(async () => {
     }
 
     // German, the longest of the catalogs here: translated, nothing cut, the actions in view.
-    await open('lang=de&seen=2.1.44&version=2.1.45');
+    await open('lang=de&seen=2.1.50&version=2.1.51');
     await until(`document.getElementById('whatsNewDialog').open`);
     await pause(1100);
     const de=await js(`(()=>{const list=document.getElementById('whatsNewList'),a=document.querySelector('.whats-new-actions').getBoundingClientRect();
@@ -134,6 +134,21 @@ app.whenReady().then(async () => {
     assert.equal(de.title,'Neuigkeiten'); assert.equal(de.done,'Verstanden');
     assert.ok(!de.clipped && !de.sideways && de.fits && de.actionsBottom>=8,'German fits without scrolling: '+JSON.stringify(de));
     await shot('whats-new-de.png');
+
+    // Check this fork's newest release separately: all four official 2.1.46
+    // highlights must appear under version 2.1.51, with the fork's own URL.
+    await open('lang=en&seen=2.1.50&version=2.1.51');
+    await until(`document.getElementById('whatsNewDialog').open`);
+    const latest=await js(`(() => ({
+      version:document.getElementById('whatsNewVersion').textContent,
+      lead:document.getElementById('whatsNewLead').textContent,
+      titles:[...document.querySelectorAll('#whatsNewList b')].map(node=>node.textContent)
+    }))()`);
+    assert.equal(latest.version,'Version 2.1.51');
+    assert.match(latest.lead,/^Phone notifications, a settings backup/);
+    assert.deepEqual(latest.titles,['Phone notifications','Settings backup','Keys stay with you','Easier to read']);
+    await js(`document.getElementById('whatsNewNotes').click()`);
+    assert.deepEqual(await js('window.openedLinks'),['https://github.com/Gokuencinar/chat-on-steroids/releases/tag/v2.1.51']);
 
     // Escape dismisses it the same way.
     await open('seen=2.1.40&version=2.1.41');

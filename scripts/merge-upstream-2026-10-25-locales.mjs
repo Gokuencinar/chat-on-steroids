@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const pinned = 'd06a37bceb4bf487520577a559aba0f15f056975';
+const pinned = 'b276145890d91f68e268b7582dff3479598305c8';
 const languages = ['de', 'es', 'fr', 'ja', 'ko', 'pt-BR', 'pt-PT', 'ru', 'tr', 'vi', 'zh-CN', 'zh-TW'];
 if (process.argv.slice(2).some(arg => !['--check', '--write'].includes(arg))) {
   throw new Error('Supported modes: --check and --write');

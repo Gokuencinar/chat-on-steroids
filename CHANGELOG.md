@@ -1,10 +1,11 @@
 # Changelog
 
-## [2.1.51] — Upstream 2026-10-25 post-2.1.45 merge snapshot
+## [2.1.51] — Official upstream v2.1.46 merged into personalized CoS
 
-- Integrate official upstream `main` at
-  `d06a37bceb4bf487520577a559aba0f15f056975` (October 25, 2026,
-  14:48 Europe/Madrid): 26 merged PRs after the stable tag v2.1.45.
+- Integrate official upstream v2.1.46 at
+  `b276145890d91f68e268b7582dff3479598305c8` (October 25, 2026):
+  the 26 previously merged PRs plus official release PR #1849 and
+  tunnel-client update PR #1854, with the original fork version 2.1.51.
 - Settings backup/restore, opt-in phone notifications through ntfy, opt-in
   project secrets shielding, HTML chat export, high-contrast accents,
   approval-card details, conflict-resolution helper, browser visibility
@@ -16,7 +17,9 @@
   Skills and eight workflows plus `/ecc-all`, 128-Skill limit, three
   dictation routes, compact-paste and fork update/release URLs.
 - Add missing official translation keys without overwriting fork values;
-  exclude unmerged upstream PRs, including official release-candidate #1849.
+  include release-specific phone icons and translated What's New highlights;
+  pin OpenAI tunnel-client v0.0.18 with official SHA-256 values. Other open
+  upstream PRs remain excluded.
 - Deliver SHA-pinned local updater
   `Actualizar-CoS-ECC-Skills-Apariencias-2.1.51.cmd` and Windows x64 NSIS
   build without closing the running app, installing or publishing.
@@ -233,6 +236,47 @@ releases.
 The app and the browser extension in `extension/` are versioned together. **Reload the
 extension after updating the app**. If their bridge protocols are incompatible,
 the app refuses the extension and asks you to reload the matching copy.
+
+## [2.1.46] — Phone notifications, a settings backup, keys kept from ChatGPT, and high contrast
+
+Get a note on your phone when a chat needs you, move your settings to another computer, and keep API keys and tokens out of what ChatGPT sees. Appearance gains high contrast, accent colors, line spacing and a more legible font.
+
+### 👉 After updating
+
+- Nothing to do. The browser extension updates itself once no chat is busy.
+
+### ✨ New
+
+- **Phone notifications.** Chat On Steroids can tell you on your phone, through the free ntfy app, when a chat needs you, something fails, or a long chat finishes. Settings → General → Phone notifications. Off until you turn it on.
+- **Settings backup.** Settings → General → Backup exports your settings to a file and imports them on another computer. Saved keys go in only if you choose, locked with a passphrase, and the import shows what it will change first.
+- **Keys stay on your computer.** When a tool's output contains an API key, a token, a private key or a password, Chat On Steroids hides it before ChatGPT sees it. You can turn this off in Settings, or for one project from its ⋯ menu.
+- **High contrast and accent colors.** Appearance has High contrast (black or white background, stronger text and lines) and eight accent colors that read well in light and dark.
+- **Easier reading.** Appearance also has a line spacing slider, the Atkinson Hyperlegible font, and an option to have your screen reader announce finished replies.
+- **Merge conflicts in Review.** A conflicted file shows its base, ours and theirs side by side, and Review can ask the chat to resolve it.
+- **A whole chat as one web page.** The export menu under an answer saves the chat as one HTML file anyone can open. Keys and tokens in it are hidden.
+
+### 💪 Better
+
+- **Tool calls answer sooner.** Chat On Steroids no longer saves a chat's summary before every tool result.
+- **Fewer "Suspicious instruction" cards from ChatGPT.** The app's own connector text now states facts only, so ChatGPT's check stops reading it as an instruction to the model.
+- **The bundled OpenAI tunnel client** is updated to v0.0.18.
+- **After a restart or update,** a message to an existing chat goes out as soon as the connection has really moved over, and the app learns how long this computer needs, instead of waiting about two minutes.
+- **The context meter** fills toward the point where the chat compacts (or toward the large-chat warning when automatic compaction is off), instead of a limit that moved with your settings.
+- **Sidebar menus** no longer cut off longer labels in other languages, and the empty side panel shows its shortcut keys in your language.
+- **Diagnostics reports** say whether each ChatGPT tab was visible and how long it was hidden, which helps with chats that run in the background.
+
+### 🛠 Fixed
+
+- **A chat whose page stopped responding** no longer says "Working for …" for hours. It says it stopped and how to continue.
+- **A chat whose ChatGPT answer stream broke** could stay stuck, because every recovery was taken for progress. It now recovers.
+- **Compact & Resume** no longer gives up on a handoff that contains a link ChatGPT shows as a rich preview, such as a Google Drive folder.
+- **A new chat in a project whose ChatGPT Project was deleted** now says so and offers Retry, instead of waiting without a word.
+- **Core plugin checks** work when more than one valid ChatGPT connector identity exists for the app.
+- **Calling sub-agents from an app without a ChatGPT chat** (such as Codex) now gets a clear answer, instead of starting workers it can never hear back from.
+- **When an automatic Continue cannot be sent,** the activity log says why.
+- **With the built-in browser chosen,** a sub-agent chat could open in another browser that still had the main chat open, and never start there. It now opens in the built-in browser.
+- **ChatGPT's approval card in the app** ran each shared value into its label (for example "Access keysk-…"). Label and value are now kept apart.
+- **The "Saved" message** reads naturally in German, French and Portuguese.
 
 ## [2.1.45] — Chat groups, bookmarks, drafts that wait for you, and a better Review
 

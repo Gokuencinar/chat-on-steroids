@@ -15,12 +15,12 @@ interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
   '2.1.51': {
-    lead: () => [t('Settings backups'), t('Phone notifications'), t('High contrast')].join(' · '),
+    lead: () => t('Phone notifications, a settings backup, keys kept from ChatGPT, and high contrast.'),
     highlights: [
-      { icon: 'i-download', title: () => t('Settings backups'), text: () => t('Export settings') },
-      { icon: 'i-bell', title: () => t('Phone notifications'), text: () => t('Through ntfy, a free notification app.') },
-      { icon: 'i-shield', title: () => t('Hide secrets from ChatGPT'), text: () => t('Hide secrets from ChatGPT') },
-      { icon: 'i-file-text', title: () => t('Export as HTML'), text: () => t('HTML export saves a whole session to a file') }
+      { icon: 'i-phone', title: () => t('Phone notifications'), text: () => t('Get a note on your phone when a chat needs you or a long chat finishes.') },
+      { icon: 'i-export', title: () => t('Settings backup'), text: () => t('Move your settings to another computer; saved keys only if you choose.') },
+      { icon: 'i-lock', title: () => t('Keys stay with you'), text: () => t('API keys and tokens in what tools return are hidden before ChatGPT sees them.') },
+      { icon: 'i-palette', title: () => t('Easier to read'), text: () => t('High contrast, eight accent colors, line spacing and a more legible font.') }
     ]
   },
   '2.1.50': {
