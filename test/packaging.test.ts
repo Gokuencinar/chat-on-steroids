@@ -351,7 +351,7 @@ describe('cross-platform packaging targets', () => {
     // Every settings save (the form's and a backup's import) goes through saveSettingsReport.
     const save = ipc.indexOf('const saveSettingsReport = async (request');
     const liveTheme = ipc.indexOf('nativeTheme.themeSource = next.ui.theme;', save);
-    const background = ipc.indexOf('getWindow()?.setBackgroundColor(windowBackgroundForTheme(next.ui.theme, next.ui.appearance));', liveTheme);
+    const background = ipc.indexOf('paintWindowTheme(next.ui, getWindow());', liveTheme);
     expect(save).toBeGreaterThan(-1);
     expect(liveTheme).toBeGreaterThan(save);
     expect(background).toBeGreaterThan(liveTheme);
@@ -648,7 +648,7 @@ Load command 11
     const publish = yamlFile('.github/workflows/publish.yml');
     const appVersion = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as { version: string };
     expect(publish.on.push.tags).toEqual([`v${appVersion.version}`]);
-    expect(publish.on.push.tags).toEqual(['v2.1.51']);
+    expect(publish.on.push.tags).toEqual(['v2.1.52']);
     const sign = publish.jobs['firefox-addon'];
     // Only sign after the Windows candidate passes: AMO versions cannot be re-signed.
     expect(sign?.needs).toEqual(['preflight', 'candidate']);

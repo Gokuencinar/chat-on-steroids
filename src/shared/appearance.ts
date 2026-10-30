@@ -8,6 +8,13 @@ export const APPEARANCE_STYLES = [
 ] as const;
 export type AppearancePreset = typeof APPEARANCE_STYLES[number];
 export type AppearanceTheme = 'light' | 'dark';
+/** The saved choice: a theme, or "system" to follow the operating system's light or dark mode (#1914). */
+export type ThemeChoice = AppearanceTheme | 'system';
+
+/** The theme shown for a choice. Anything unknown (an older or damaged config) is the default, dark. */
+export function resolveTheme(choice: ThemeChoice | undefined, systemDark: boolean): AppearanceTheme {
+  return choice === 'system' ? (systemDark ? 'dark' : 'light') : choice === 'light' ? 'light' : 'dark';
+}
 export interface AppearancePalette {
   background: string;
   sidebar: string;

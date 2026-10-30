@@ -424,6 +424,46 @@ it('serializes settings intent so rapid toggles and later UI changes cannot undo
   await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
+// #1914: Settings → Appearance → Theme offers System, which follows the operating system live.
+it('offers a System theme that follows the operating system, also when it changes', async () => {
+  const mounted = await mountChat({});
+  const w = mounted.window;
+  let dark = true;
+  const changes: Array<() => void> = [];
+  (w as any).matchMedia = (query: string) => ({ media: query, get matches() { return query.includes('dark') && dark; },
+    addEventListener: (_type: string, listener: () => void) => changes.push(listener), removeEventListener: () => {} });
+  const theme = w.document.getElementById('appearanceTheme') as HTMLSelectElement;
+  expect([...theme.options].map(option => option.value)).toEqual(['light', 'dark', 'system']);
+  theme.value = 'system'; theme.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle();
+  expect(mounted.calls.at(-1)?.ui.theme).toBe('system');
+  mounted.push({ ...mounted.state, config: { ...mounted.state.config, ui: { ...mounted.state.config.ui, theme: 'system' } } });
+  await settle();
+  expect(w.document.documentElement.dataset.theme).toBe('dark');
+  expect(theme.value).toBe('system');
+  dark = false;
+  for (const change of changes) change();
+  expect(w.document.documentElement.dataset.theme).toBe('light');
+  // CodeRabbit on #1917: a switch while a color is being typed waits for the edit, and an edit that
+  // ends invalid (restored, not saved) still shows the system's theme afterwards.
+  const hex = w.document.getElementById('appearance-accent-hex') as HTMLInputElement;
+  hex.focus();
+  hex.value = '#12';
+  hex.dispatchEvent(new w.Event('input', { bubbles: true }));
+  dark = true;
+  for (const change of changes) change();
+  expect(w.document.documentElement.dataset.theme).toBe('light');
+  hex.dispatchEvent(new w.Event('change', { bubbles: true }));
+  expect(w.document.documentElement.dataset.theme).toBe('dark');
+  // The field shows the dark theme's accent, the one now in use.
+  expect(hex.value).toBe(mounted.state.config.ui.appearance?.dark.accent?.toUpperCase() ?? (await import('../src/shared/appearance.js')).defaultAppearance().dark.accent.toUpperCase());
+  // A fixed choice no longer follows the system.
+  mounted.push({ ...mounted.state, config: { ...mounted.state.config, ui: { ...mounted.state.config.ui, theme: 'dark' } } });
+  await settle();
+  for (const change of changes) change();
+  expect(w.document.documentElement.dataset.theme).toBe('dark');
+});
+
 /**
  * The goal loop's settings panel.
  *
@@ -1155,21 +1195,29 @@ it('writes a card and a settled line age in the app language', async () => {
   await waitFor(() => expect(inboxCardIds(doc)).toEqual(['recent']));
   const cardAge = () => inboxCardState(doc, 'recent').state.querySelector('.sess-age')!.textContent;
   const settledAge = () => doc.querySelector('.inbox-settled > .sess[data-id="quiet"] .sess-age')!.textContent;
-  // The narrow form the platform has for each language: the exact words differ between ICU versions.
-  const narrow = (language: string, value: number, unit: string) =>
-    new Intl.NumberFormat(language, { style: 'unit', unit, unitDisplay: 'narrow' }).format(value);
   expect([cardAge(), settledAge()]).toEqual(['5h', '2d']);
   const { setLanguage } = await import('../src/renderer/i18n.js');
   try {
+    // The catalogs' compact tokens (2.1.47 round): the platform's narrow units wrote four months as
+    // "4m" beside four minutes in English, Spanish and Japanese, and Latin letters in Japanese.
     setLanguage('ru');
-    expect(cardAge()).toBe(narrow('ru', 5, 'hour'));
-    expect(cardAge()).not.toBe('5h');
+    expect(cardAge()).toBe('5 ч');
     setLanguage('de');
-    expect(settledAge()).toBe(narrow('de', 2, 'day'));
-    expect(settledAge()).not.toBe('2d');
+    expect(settledAge()).toBe('2 T.');
   } finally {
     setLanguage('en');
   }
+});
+
+// CodeRabbit on #1904: a time that is not a number said "now", as if the chat had just been active.
+it('shows no age for a chat whose time is not a number, rather than "now"', async () => {
+  const now = Date.now();
+  const mounted = await mountInbox({ listSessions: async () => listed([inboxChat('broken', { updatedAt: Number.NaN }), inboxChat('fresh', { updatedAt: now })]) });
+  const doc = mounted.window.document;
+  const ageOf = (id: string) => doc.querySelector(`.sess[data-id="${id}"] .sess-age`)?.textContent;
+  // The fresh chat's age is drawn by now, so the broken one's is too.
+  await waitFor(() => expect(ageOf('fresh')).toBe('now'));
+  expect([ageOf('broken'), ageOf('fresh')]).toEqual(['', 'now']);
 });
 
 it('says No project on the card of a chat outside every project', async () => {
@@ -1217,6 +1265,23 @@ it('never settles a chat waiting on approval, a stopped recovery or a block, nor
     expect(row.title, id).toMatch(new RegExp(`^${id} · Failed · `));
   }
   expect(doc.querySelector('.inbox-settled > .sess[data-id="plain"] .sess-state')).toBeNull();
+  // One tooltip at a time (#1862): while the app's own shows, the row hands it its title, so the browser
+  // shows no second one; the title comes back when the pointer leaves.
+  const plain = doc.querySelector<HTMLElement>('.inbox-settled > .sess[data-id="plain"]')!;
+  const said = plain.title;
+  plain.dispatchEvent(new mounted.window.Event('pointerenter'));
+  expect(plain.hasAttribute('title')).toBe(false);
+  expect(doc.getElementById('sessionTooltip')!.textContent).toBe(said);
+  plain.dispatchEvent(new mounted.window.Event('pointerleave'));
+  expect(plain.title).toBe(said);
+  expect(doc.getElementById('sessionTooltip')).toBeNull();
+  // Opening the row's menu puts the tooltip away and gives the row its title back at once.
+  plain.dispatchEvent(new mounted.window.Event('pointerenter'));
+  plain.dispatchEvent(new mounted.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  expect(doc.getElementById('sessionTooltip')).toBeNull();
+  expect(plain.title).toBe(said);
+  doc.dispatchEvent(new mounted.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  plain.dispatchEvent(new mounted.window.Event('pointerleave'));
   // The parent's line counts the worker that needs the person.
   expect(inboxCardState(doc, 'parent-approval').card.querySelector('.sess-workers')?.textContent).toBe('1 needs attention');
   expect(inboxCardState(doc, 'parent-recovery').card.querySelector('.sess-workers')?.textContent).toBe('1 needs attention');
@@ -1673,7 +1738,7 @@ it('offers a chat\'s actions in one menu, by kind of row, and opens it with a ri
   expect(row(chat.id).querySelectorAll('.sess-actions button').length).toBe(1);
   const actions = (): Array<string | undefined> => [...doc.querySelectorAll<HTMLElement>('.row-menu .row-menu-item')].map(item => item.dataset.rowAction);
   rowMenuItem(row(chat.id), 'rename');
-  expect(actions()).toEqual(['pin', 'rename', 'open', 'copy-link', 'add-to-project', 'block', 'remove']);
+  expect(actions()).toEqual(['pin', 'rename', 'open', 'copy-link', 'share', 'add-to-project', 'block', 'remove']);
   expect(doc.querySelector('.row-menu [data-row-action="remove"]')!.classList.contains('is-danger')).toBe(true);
   closeRowMenus(doc);
   // A row that is not a chat offers only what applies to it.
@@ -1757,6 +1822,105 @@ it('names a chat in place: Enter saves, Escape keeps the old name, empty restore
   type('   ');
   press('Enter');
   await waitFor(() => expect(renameSession).toHaveBeenLastCalledWith(session.id, null));
+});
+
+it('adds a few matching actions and settings under the chats while typing in ⌘K, and none before (#1884, Haz)', async () => {
+  const searchSessions = vi.fn(async (query: string) => ({ ok: true, data: { results: query === 'new' ? [{ id: 'search-new-0001', title: 'New notes', projectId: null }] : [], indexed: 1, total: 1 } }));
+  const mounted = await mountChat({}, [], { searchSessions });
+  const doc = mounted.window.document;
+  const field = doc.getElementById('chatSearch') as HTMLInputElement;
+  const results = doc.getElementById('searchResults')!;
+  const dialog = doc.getElementById('searchDialog') as HTMLDialogElement;
+  const type = async (text: string) => { field.value = text; field.dispatchEvent(new mounted.window.Event('input', { bubbles: true })); await waitFor(() => expect(searchSessions).toHaveBeenLastCalledWith(text)); await settle(); };
+  (doc.getElementById('searchChatsButton') as HTMLButtonElement).click();
+  await settle();
+  // Nothing typed: as before, no actions and no settings.
+  expect(results.querySelector('.is-action, .is-setting')).toBeNull();
+  await type('new');
+  const headings = () => [...results.querySelectorAll('.search-heading')].map(node => node.textContent);
+  // The chat comes first; the action after it, with the shortcut the shortcuts dialog shows.
+  const rows = [...results.querySelectorAll<HTMLElement>('.search-result')];
+  expect(rows[0]!.dataset.searchId).toBe('search-new-0001');
+  expect(headings()).toContain('Actions');
+  const action = results.querySelector<HTMLElement>('.is-action')!;
+  expect(action.querySelector('b')!.textContent).toBe('New chat');
+  // As the shortcuts dialog prints it on this system (⌘N on macOS, Ctrl+N elsewhere).
+  expect([...action.querySelectorAll('kbd')].map(key => key.textContent)).toEqual([expect.stringMatching(/^(⌘|Ctrl\+)N$/)]);
+  // A word matching no chat: no "No chats match" when an action or a setting matches.
+  await type('keyboard shortcuts');
+  expect(results.querySelector('.empty.search-status')).toBeNull();
+  (results.querySelector('.is-action') as HTMLButtonElement).click();
+  await waitFor(() => expect(dialog.open).toBe(false));
+  expect((doc.getElementById('shortcutsDialog') as HTMLDialogElement).open).toBe(true);
+  (doc.getElementById('shortcutsDialog') as HTMLDialogElement).close();
+  // A setting by its name opens its page and marks it, as Settings' own search does.
+  (doc.getElementById('searchChatsButton') as HTMLButtonElement).click();
+  await type('writing style');
+  expect(headings()).toContain('Settings');
+  const setting = results.querySelector<HTMLElement>('.is-setting')!;
+  expect(setting.querySelector('b')!.textContent).toBe('Writing style');
+  setting.click();
+  await waitFor(() => expect(dialog.open).toBe(false));
+  await waitFor(() => expect(doc.querySelector('.is-found')).not.toBeNull());
+  // Typing something nothing matches still says so.
+  (doc.getElementById('searchChatsButton') as HTMLButtonElement).click();
+  await type('zzqx');
+  expect(results.querySelector('.empty.search-status')?.textContent).toBe('No chats match');  // A chat search that fails still leaves the actions to pick from.
+  searchSessions.mockImplementationOnce(async () => ({ ok: false, error: 'busy' }) as never);
+  await type('terminal');
+  expect(results.querySelector('.is-action b')?.textContent).toBe('Terminal');
+  // CodeRabbit on #1890: an action and a setting are buttons to screen readers, not list items.
+  expect(results.querySelector('.is-action')!.getAttribute('role')).toBeNull();
+  expect(results.querySelector('.is-action')!.closest('[role="list"]')).toBeNull();
+  // From Plugins, an action for the chat goes back to the chat first, so it is not done out of sight.
+  (doc.getElementById('searchChatsButton') as HTMLButtonElement).click();
+  (doc.getElementById('sidebarPlugins') as HTMLButtonElement).click();
+  expect(doc.querySelector<HTMLElement>('.app')!.dataset.screen).toBe('library');
+  (doc.getElementById('searchChatsButton') as HTMLButtonElement).click();
+  await type('terminal');
+  (results.querySelector('.is-action') as HTMLButtonElement).click();
+  await waitFor(() => expect(dialog.open).toBe(false));
+  await waitFor(() => expect(doc.querySelector<HTMLElement>('.app')!.dataset.screen).toBe('chat'));
+});
+
+it('offers in ⌘K only actions that can run now, walks every group by keyboard, and focuses a setting once the dialog has closed (CodeRabbit)', async () => {
+  const searchSessions = vi.fn(async (query: string) => ({ ok: true, data: { results: query === 'style' ? [{ id: 'search-style-0001', title: 'Style notes', projectId: null }] : [], indexed: 1, total: 1 } }));
+  const mounted = await mountChat({}, [], { searchSessions });
+  const w = mounted.window, doc = w.document;
+  const field = doc.getElementById('chatSearch') as HTMLInputElement;
+  const results = doc.getElementById('searchResults')!;
+  const dialog = doc.getElementById('searchDialog') as HTMLDialogElement;
+  const type = async (text: string) => { field.value = text; field.dispatchEvent(new w.Event('input', { bubbles: true })); await waitFor(() => expect(searchSessions).toHaveBeenLastCalledWith(text)); await settle(); };
+  const actions = () => [...results.querySelectorAll('.is-action b')].map(node => node.textContent);
+  (doc.getElementById('searchChatsButton') as HTMLButtonElement).click();
+  await settle();
+  // No chat and no project chosen: Find in chat, Review, Files and Sub-agents could not open, so they aren't offered.
+  for (const [typed, name] of [['find', 'Find in chat'], ['review', 'Review'], ['files', 'Files'], ['sub', 'Sub-agents']] as const) {
+    await type(typed);
+    expect(actions()).not.toContain(name);
+  }
+  // Arrow keys walk the chats, then the actions, then the settings, and back up to the field.
+  await type('style');
+  const rows = [...results.querySelectorAll<HTMLElement>('.search-result')];
+  expect(rows.map(row => row.classList.contains('is-setting') ? 'setting' : row.classList.contains('is-action') ? 'action' : 'chat')[0]).toBe('chat');
+  expect(rows.some(row => row.classList.contains('is-setting'))).toBe(true);
+  const key = (target: Element, name: string) => target.dispatchEvent(new w.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+  key(field, 'ArrowDown');
+  for (const row of rows.slice(1)) { key(doc.activeElement!, 'ArrowDown'); expect(doc.activeElement).toBe(row); }
+  for (let at = rows.length - 1; at > 0; at--) key(doc.activeElement!, 'ArrowUp');
+  expect(doc.activeElement).toBe(rows[0]);
+  key(doc.activeElement!, 'ArrowUp');
+  expect(doc.activeElement).toBe(field);
+  // The dialog fades out while it is still modal: the setting's control takes focus only after it has closed.
+  const style = w.getComputedStyle.bind(w);
+  w.getComputedStyle = ((node: Element, pseudo?: string | null) => node === dialog
+    ? ({ ...style(node, pseudo), animationName: 'search-out' }) as CSSStyleDeclaration : style(node, pseudo)) as typeof w.getComputedStyle;
+  const focusedWhileOpen: boolean[] = [];
+  doc.addEventListener('focusin', event => { if (!dialog.contains(event.target as Node)) focusedWhileOpen.push(dialog.open); });
+  (results.querySelector('.is-setting') as HTMLButtonElement).click();
+  await waitFor(() => expect(doc.querySelector('.is-found')).not.toBeNull());
+  await waitFor(() => expect(focusedWhileOpen.length).toBeGreaterThan(0));
+  expect(focusedWhileOpen).not.toContain(true);
 });
 
 it('searches chats in a dialog opened beside the app name: recent chats first, then marked matches (#1117)', async () => {
@@ -2239,6 +2403,72 @@ it('searches every settings page from the sidebar and opens the setting it finds
   expect(find()).toBe(false);
 });
 
+it('highlights the composer while files are dragged over the window, with a one-line hint, and nowhere else (#1884, Haz)', async () => {
+  const dropFiles = vi.fn(async () => ({ ok: true, data: [] }));
+  const mounted = await mountChat({}, [], { dropFiles });
+  const w = mounted.window, doc = w.document, composer = doc.getElementById('composer')!;
+  const drag = (type: string, target: Element, kinds: string[]) => {
+    const event = new w.MouseEvent(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', { value: { types: kinds, files: [], dropEffect: '', getData: () => '' } });
+    target.dispatchEvent(event);
+    return event;
+  };
+  const input = doc.getElementById('chatInput') as HTMLTextAreaElement, placeholder = input.placeholder;
+  expect(composer.classList.contains('is-file-drop')).toBe(false);
+  drag('dragover', doc.querySelector('.timeline') ?? doc.body, ['Files']);
+  expect(composer.classList.contains('is-file-drop')).toBe(true);
+  expect(input.placeholder).toBe('Drop to attach, up to 20 files');
+  // A folder dropped on the Folders card stays the card's: the composer doesn't claim it.
+  drag('dragover', doc.getElementById('foldersCard')!, ['Files']);
+  expect(composer.classList.contains('is-file-drop')).toBe(false);
+  // Text dragged around (a selection, a link) changes nothing.
+  drag('dragover', doc.body, ['text/plain']);
+  expect(composer.classList.contains('is-file-drop')).toBe(false);
+  // The drag leaves the window or ends: the highlight goes at once.
+  drag('dragover', doc.body, ['Files']);
+  expect(composer.classList.contains('is-file-drop')).toBe(true);
+  drag('drop', doc.body, ['Files']);
+  expect(composer.classList.contains('is-file-drop')).toBe(false);
+  expect(input.placeholder).toBe(placeholder);
+  drag('dragover', doc.body, ['Files']);
+  const leave = new w.MouseEvent('dragleave', { bubbles: true, relatedTarget: null });
+  doc.documentElement.dispatchEvent(leave);
+  expect(composer.classList.contains('is-file-drop')).toBe(false);
+  expect(input.placeholder).toBe(placeholder);
+});
+
+it('keeps the drop hint through a slow drag and a repaint, ends with the current placeholder, and refuses more than 20 files (CodeRabbit)', async () => {
+  const dropFiles = vi.fn(async () => ({ ok: true, data: [] }));
+  const mounted = await mountChat({}, [], { dropFiles });
+  const w = mounted.window, doc = w.document, composer = doc.getElementById('composer')!;
+  const drag = (type: string, files: unknown[] = []) => {
+    const event = new w.MouseEvent(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files, dropEffect: '', getData: () => '' } });
+    doc.body.dispatchEvent(event);
+  };
+  const input = doc.getElementById('chatInput') as HTMLTextAreaElement;
+  const { setLanguage } = await import('../src/renderer/i18n.js');
+  try {
+    drag('dragover');
+    // Chromium repeats dragover about every 350 ms (±200) while the pointer rests: no flicker in between.
+    await new Promise(resolve => setTimeout(resolve, 600));
+    expect(composer.classList.contains('is-file-drop')).toBe(true);
+    // The placeholder's owner repaints during the drag (here: the language changes). The hint stays,
+    // and the drop leaves the owner's current text, not the one from before the drag.
+    setLanguage('de');
+    expect(input.placeholder).toBe('Zum Anhängen loslassen, bis zu 20 Dateien');
+    drag('drop');
+    expect(input.placeholder).toBe('Frag irgendetwas …');
+  } finally { setLanguage('en'); }
+  // More than 20 files: nothing is attached, and the person is told the limit.
+  drag('dragover');
+  drag('drop', Array.from({ length: 21 }, (_, index) => ({ name: `file-${index}.txt`, size: 1, type: 'text/plain' })));
+  await settle();
+  expect(dropFiles).not.toHaveBeenCalled();
+  expect(doc.body.textContent).toContain('Attach up to 20 files per message');
+  expect(composer.classList.contains('is-file-drop')).toBe(false);
+});
+
 it('attaches pasted screenshot files with previews while preserving ordinary text paste', async () => {
   const dropFiles = vi.fn(async () => ({ ok: true, data: [{ id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', name: 'screenshot.png', size: 4, mimeType: 'image/png', preview: 'data:image/webp;base64,AAAA' }] }));
   const mounted = await mountChat({}, [], { dropFiles });
@@ -2332,6 +2562,35 @@ it('shows startup bind errors in the existing Setup status and clears them after
   expect(status.textContent).toContain('8768'); expect(status.textContent).not.toContain('EADDRINUSE');
 });
 
+it('keeps a switch the person changed while its save is pending, even after focus moved and an older state arrived', async () => {
+  // CodeRabbit on #1443: an older state push used to reset the switch once focus had left it,
+  // and the next save then read the reset value and undid the person's choice.
+  let release!: (result: any) => void; const calls: any[] = [];
+  const mounted = await mountChat({}, [], { saveSettings: (patch: any) => {
+    calls.push(structuredClone(patch));
+    const answer = { ok: true, data: { ...mounted.state, config: { ...mounted.state.config, ...structuredClone(patch) } } };
+    if (calls.length === 1) return new Promise(resolve => { release = () => resolve(answer); });
+    return Promise.resolve(answer);
+  } });
+  const w = mounted.window;
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  const background = w.document.getElementById('backgroundChats') as HTMLInputElement;
+  // As the app's own config always does, the stored state names the switch's value.
+  mounted.push({ ...mounted.state, config: { ...mounted.state.config, ui: { ...mounted.state.config.ui, developerMode: false } } });
+  expect(developer.checked).toBe(false);
+  developer.focus(); developer.checked = true; developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle();
+  developer.blur(); background.focus();
+  // A state push from before the save (it still says off) lands while the save is pending.
+  mounted.push({ ...mounted.state, config: { ...mounted.state.config, ui: { ...mounted.state.config.ui, developerMode: false } } });
+  expect(developer.checked).toBe(true);
+  background.checked = true; background.dispatchEvent(new w.Event('change', { bubbles: true }));
+  release(undefined);
+  await waitFor(() => expect(calls).toHaveLength(2)); await settle();
+  expect(calls[1].ui.developerMode).toBe(true);
+  expect(developer.checked).toBe(true);
+});
+
 it('restores a rejected focused port and prevents an unrelated queued save from retrying it', async () => {
   let release!: (result: any) => void; const calls: any[] = [];
   const mounted = await mountChat({}, [], { saveSettings: (patch: any, base: any) => {
@@ -2393,6 +2652,77 @@ it('saves Auto-select Skills from Settings and restores it on state push', async
   expect(mounted.calls[0].ui.autoSelectSkills).toBe(true);
   mounted.push({ ...mounted.state, config: { ...mounted.state.config, ui: { ...mounted.state.config.ui, autoSelectSkills: false } } });
   expect(toggle.checked).toBe(false);
+});
+
+it('saves the send check address only when it is on this computer, and empty turns it off (#1794)', async () => {
+  const mounted = await mountChat();
+  const w = mounted.window;
+  const doc = w.document;
+  const field = doc.getElementById('sendCheckUrl') as HTMLInputElement;
+  const error = doc.getElementById('sendCheckUrlError')!;
+  expect(field.value).toBe('');
+  const enter = (value: string) => { field.value = value; field.dispatchEvent(new w.Event('input', { bubbles: true })); field.dispatchEvent(new w.Event('change', { bubbles: true })); };
+  enter('https://example.com/check');
+  expect(error.hidden).toBe(false);
+  expect(field.getAttribute('aria-invalid')).toBe('true');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(mounted.calls.some(call => call.ui?.sendCheckUrl === 'https://example.com/check')).toBe(false);
+  enter(' http://127.0.0.1:8080/check ');
+  expect(error.hidden).toBe(true);
+  await vi.waitFor(() => expect(mounted.calls.at(-1)?.ui?.sendCheckUrl).toBe('http://127.0.0.1:8080/check'), { timeout: 5_000 });
+  enter('');
+  await vi.waitFor(() => expect(mounted.calls.at(-1)?.ui).not.toHaveProperty('sendCheckUrl', 'http://127.0.0.1:8080/check'), { timeout: 5_000 });
+  expect(mounted.calls.at(-1)?.ui?.sendCheckUrl).toBeUndefined();
+  const { collectSettings, searchSettings } = await import('../src/renderer/settings-search.js');
+  expect(searchSettings(collectSettings(doc), 'automatic sends').map(entry => entry.title)).toContain('Check automatic sends');
+});
+
+it('keeps a refused send check address in the field with its error through a repaint, and shows a damaged saved one as wrong (CodeRabbit)', async () => {
+  const mounted = await mountChat();
+  const w = mounted.window;
+  const doc = w.document;
+  const field = doc.getElementById('sendCheckUrl') as HTMLInputElement;
+  const error = doc.getElementById('sendCheckUrlError')!;
+  field.focus();
+  field.value = 'https://example.com/check';
+  field.dispatchEvent(new w.Event('input', { bubbles: true }));
+  field.blur();
+  field.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  // A state push after the (unsaved) change: the typed text and its error stay.
+  mounted.push({ ...mounted.state });
+  expect(field.value).toBe('https://example.com/check');
+  expect(error.hidden).toBe(false);
+  // Fixed by the person: the error goes with the next repaint too.
+  field.value = '';
+  field.dispatchEvent(new w.Event('input', { bubbles: true }));
+  mounted.push({ ...mounted.state });
+  expect(error.hidden).toBe(true);
+  expect(field.getAttribute('aria-invalid')).toBe('false');
+  // A saved value this computer would never accept is shown as wrong, not as fine.
+  mounted.push({ ...mounted.state, config: { ...mounted.state.config, ui: { ...mounted.state.config.ui, sendCheckUrl: 'damaged' } } });
+  expect(field.value).toBe('damaged');
+  expect(error.hidden).toBe(false);
+});
+
+it('saves and restores the Code checkpoints switch on the Workspace page, and finds it in Settings search', async () => {
+  const mounted = await mountChat();
+  const w = mounted.window;
+  const doc = w.document;
+  const toggle = doc.getElementById('codeCheckpoints') as HTMLInputElement;
+  expect(doc.querySelector('[data-panel="home"]')!.contains(toggle)).toBe(true);
+  expect(toggle.checked).toBe(false);
+  toggle.checked = true;
+  toggle.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await vi.waitFor(() => expect(mounted.calls).toHaveLength(1), { timeout: 5_000 });
+  expect(mounted.calls[0].projects).toEqual({ codeCheckpoints: true });
+  mounted.push({ ...mounted.state, config: { ...mounted.state.config, projects: { codeCheckpoints: false } } });
+  expect(toggle.checked).toBe(false);
+
+  const { collectSettings, searchSettings } = await import('../src/renderer/settings-search.js');
+  const found = searchSettings(collectSettings(doc), 'checkpoint');
+  expect(found.map(entry => entry.title)).toContain("Save a checkpoint before each turn's first edit");
+  expect(found.find(entry => entry.target.contains(toggle))?.tab).toBe('home');
 });
 
 it('saves and restores the global worker admission cap from Settings', async () => {
@@ -2558,6 +2888,82 @@ it('puts the secrets shield switch back after a save that was refused, so a late
   follow.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
   await waitFor(() => expect(saves.length).toBeGreaterThan(1));
   expect(saves.at(-1).ui.secretsShield).toBe(true);
+});
+
+it('puts the Play sounds switch back after a save that was refused (#1830)', async () => {
+  let refuse = true;
+  const saves: any[] = [];
+  const mounted = await mountChat({}, [], { saveSettings: (patch: any) => {
+    saves.push(structuredClone(patch));
+    if (refuse) return Promise.resolve({ ok: false, error: 'Settings could not be saved.' });
+    return Promise.resolve({ ok: true, data: mounted.state });
+  } });
+  const doc = mounted.window.document;
+  const sounds = doc.getElementById('soundCues') as HTMLInputElement;
+  sounds.focus();
+  sounds.checked = true;
+  sounds.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saves.at(-1)?.ui.sounds).toBe(true));
+  await waitFor(() => expect(sounds.checked).toBe(false));
+  refuse = false;
+  const follow = doc.getElementById('followOutput') as HTMLInputElement;
+  follow.checked = !follow.checked;
+  follow.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saves.length).toBeGreaterThan(1));
+  expect(saves.at(-1).ui.sounds).toBe(false);
+});
+
+it('plays the sample sound when Play sounds is switched on, but not during the quiet hours (#1830)', async () => {
+  const tones: number[] = [];
+  const param = () => ({ value: 0, setValueAtTime: () => undefined, linearRampToValueAtTime: () => undefined, exponentialRampToValueAtTime: () => undefined });
+  class FakeContext {
+    state = 'running'; currentTime = 0; destination = {};
+    resume = async () => undefined;
+    createOscillator() { return { type: '', frequency: param(), connect: (next: unknown) => next, start: (at: number) => tones.push(at), stop: () => undefined }; }
+    createGain() { return { gain: param(), connect: (next: unknown) => next }; }
+  }
+  vi.stubGlobal('AudioContext', FakeContext);
+  try {
+    const now = new Date();
+    const clock = (hours: number) => `${String((now.getHours() + hours + 24) % 24).padStart(2, '0')}:00`;
+    const mounted = await mountChat();
+    mounted.push({ ...mounted.state, config: { ...mounted.state.config, ui: { ...mounted.state.config.ui, phonePush: { quietHours: { from: clock(0), to: clock(2) } } } } } as any);
+    await settle();
+    const doc = mounted.window.document;
+    const sounds = doc.getElementById('soundCues') as HTMLInputElement;
+    sounds.checked = true;
+    sounds.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(tones).toEqual([]);
+    // Outside the quiet hours the switch plays its sample.
+    mounted.push({ ...mounted.state, config: { ...mounted.state.config, ui: { ...mounted.state.config.ui, phonePush: { quietHours: { from: clock(2), to: clock(4) } } } } } as any);
+    await settle();
+    sounds.checked = false; sounds.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
+    sounds.checked = true; sounds.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
+    await settle();
+    expect(tones.length).toBeGreaterThan(0);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('does not measure the Activity feeds for each log line while their pages are closed, and opens them on the newest line', async () => {
+  // Idle CPU (2026-10-27): the app logs every few seconds, and each line made both hidden feeds read
+  // their scroll height, which lays out the page.
+  let addLine: ((entry: unknown) => void) | undefined;
+  const mounted = await mountChat({}, [], { onLogEntry: (fn: (entry: unknown) => void) => { addLine = fn; return () => undefined; } });
+  const doc = mounted.window.document;
+  let reads = 0;
+  for (const id of ['homeFeed', 'fullFeed']) {
+    Object.defineProperty(doc.getElementById(id)!, 'scrollHeight', { configurable: true, get: () => { reads++; return 900; } });
+  }
+  expect(doc.querySelector('.panel[data-panel="activity"]')!.classList.contains('is-active')).toBe(false);
+  for (let line = 0; line < 5; line++) addLine!({ time: Date.now(), level: 'info', message: `tunnel probe ${line}` });
+  expect(reads).toBe(0);
+  (doc.querySelector('[data-tab="activity"]') as HTMLElement).click();
+  expect(doc.getElementById('fullFeed')!.scrollTop).toBe(900);
+  // On screen, a new line keeps the feed on its newest line.
+  doc.getElementById('fullFeed')!.scrollTop = 0;
+  addLine!({ time: Date.now(), level: 'info', message: 'tunnel probe 5' });
+  expect(doc.getElementById('fullFeed')!.scrollTop).toBe(900);
 });
 
 it('says why an Activity list is empty, in the app language, and drops the note once a line arrives', async () => {
@@ -4117,6 +4523,90 @@ it('saves the Continue prompt from its editor, and Restore default sends the bui
   expect(prompt.value).toBe('');
 });
 
+it('saves Personality and Writing style from their editors: own text, left out when empty, default again on Restore (#1856)', async () => {
+  const { DEFAULT_CHAT_PERSONALITY, DEFAULT_CHAT_WRITING_STYLE, MAX_CHAT_STYLE_CHARS } = await import('../src/shared/chat-style.js');
+  const mounted = await mountChat();
+  const doc = mounted.window.document;
+  const automation = doc.querySelector('[data-view="settings"]')!;
+  for (const [id, fallback] of [['chatPersonality', DEFAULT_CHAT_PERSONALITY], ['chatWritingStyle', DEFAULT_CHAT_WRITING_STYLE]] as const) {
+    const panel = doc.getElementById(`${id}Panel`)!;
+    const box = doc.getElementById(id) as HTMLTextAreaElement;
+    expect(automation.contains(box)).toBe(true);
+    expect(box.maxLength).toBe(MAX_CHAT_STYLE_CHARS);
+    expect(panel.hidden).toBe(true);
+    (doc.getElementById(`${id}Edit`) as HTMLButtonElement).click();
+    expect(panel.hidden).toBe(false);
+    // The built-in text is what it starts from, so a change edits it rather than starting blank.
+    expect(box.value).toBe(fallback);
+    // What new chats get, said under the editor once it is saved (Haz on #1859).
+    const said = () => doc.getElementById(`${id}State`)!.textContent;
+    expect(said()).toBe('New chats use the built-in text.');
+    expect(box.classList.contains('is-content-sized')).toBe(true);
+    box.value = '  Short, plain answers.  ';
+    box.dispatchEvent(new mounted.window.Event('change'));
+    await waitFor(() => expect(mounted.calls.at(-1)?.ui[id]).toBe('Short, plain answers.'));
+    await waitFor(() => expect(said()).toBe('Saved. New chats use your text.'));
+    box.value = '   ';
+    box.dispatchEvent(new mounted.window.Event('change'));
+    await waitFor(() => expect(mounted.calls.at(-1)?.ui[id]).toBe(''));
+    await waitFor(() => expect(said()).toBe('Saved. New chats leave this part out.'));
+    (doc.getElementById(`${id}Reset`) as HTMLButtonElement).click();
+    await waitFor(() => expect(mounted.calls.at(-1)?.ui).toMatchObject({ [id]: undefined }));
+    expect(box.value).toBe(fallback);
+    await waitFor(() => expect(said()).toBe('New chats use the built-in text.'));
+  }
+  // Its own section, after Continuation prompts, not inside that section's card.
+  const heading = [...doc.querySelectorAll('h2')].find(node => node.textContent === 'Chat instructions')!;
+  expect(heading).toBeTruthy();
+  expect(heading.closest('.settings-surface')).toBeNull();
+  const { collectSettings, searchSettings } = await import('../src/renderer/settings-search.js');
+  expect(searchSettings(collectSettings(doc), 'writing style').map(entry => entry.title)).toContain('Writing style');
+});
+
+it('says a chat style was restored only when that save went through (#1856, CodeRabbit)', async () => {
+  const mounted = await mountChat({}, [], { saveSettings: async () => ({ ok: false, error: 'Settings could not be saved.' }) });
+  const doc = mounted.window.document;
+  (doc.getElementById('chatPersonalityReset') as HTMLButtonElement).click();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect([...doc.querySelectorAll('.toast')].map(node => node.textContent)).not.toContain('Personality restored to default');
+});
+
+it('keeps a chat style editor open with the typed text when its save is refused, and closes it once saved (#1856, CodeRabbit)', async () => {
+  const mounted = await mountChat({}, [], { saveSettings: async () => ({ ok: false, error: 'Settings could not be saved.' }) });
+  const doc = mounted.window.document;
+  const panel = doc.getElementById('chatPersonalityPanel')!;
+  const box = doc.getElementById('chatPersonality') as HTMLTextAreaElement;
+  const close = doc.getElementById('chatPersonalityEdit') as HTMLButtonElement;
+  close.click();
+  expect(panel.hidden).toBe(false);
+  box.value = 'Answer like a calm colleague.';
+  box.dispatchEvent(new mounted.window.Event('change'));
+  close.click();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(panel.hidden).toBe(false);
+  expect(box.value).toBe('Answer like a calm colleague.');
+  expect(close.textContent).toBe('Close prompt');
+});
+
+it('closes a chat style editor when its text was stored although a later step of that save failed (#1856, CodeRabbit)', async () => {
+  let mounted: Awaited<ReturnType<typeof mountChat>> | undefined;
+  mounted = await mountChat({}, [], { saveSettings: async (patch: any) => {
+    // Stored first, then a later side effect of the save fails: the answer says no.
+    mounted!.state.config = { ...mounted!.state.config, ...structuredClone(patch) };
+    return { ok: false, error: 'A later step of saving failed.' };
+  } });
+  const doc = mounted.window.document;
+  const panel = doc.getElementById('chatPersonalityPanel')!;
+  const box = doc.getElementById('chatPersonality') as HTMLTextAreaElement;
+  const edit = doc.getElementById('chatPersonalityEdit') as HTMLButtonElement;
+  edit.click();
+  box.value = 'Answer like a calm colleague.';
+  box.dispatchEvent(new mounted.window.Event('change'));
+  edit.click();
+  await waitFor(() => expect(panel.hidden).toBe(true));
+  expect(mounted.state.config.ui.chatPersonality).toBe('Answer like a calm colleague.');
+});
+
 it('offers the handoff length, starting at the thorough default, and saves a shorter choice', async () => {
   const mounted = await mountChat({ hasGoalKey: true });
   const length = mounted.window.document.getElementById('handoffLength') as HTMLSelectElement;
@@ -4642,6 +5132,66 @@ it('saves and restores Review Goal completion, off by default', async () => {
   expect((third.window.document.getElementById('finishHoldOnStop') as HTMLInputElement).checked).toBe(false);
 });
 
+// #1832: the Goal step reviewer is chosen in Settings, off by default, and needs Sub-agents.
+it('saves the Goal step reviewer choice and offers to turn on Sub-agents, never by itself', async () => {
+  const mounted = await mountChat({});
+  const w = mounted.window;
+  const reviewer = w.document.getElementById('goalReviewer') as HTMLSelectElement;
+  const workersRow = w.document.getElementById('goalReviewerWorkersRow') as HTMLElement;
+  const workers = w.document.getElementById('homeMaEnabled') as HTMLInputElement;
+  expect(reviewer.value).toBe('');
+  // Off asks for nothing; with workers off the row stays hidden.
+  expect(workersRow.hidden).toBe(true);
+  reviewer.value = 'same';
+  reviewer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle();
+  expect(mounted.calls.at(-1)?.goal.reviewerModel).toBe('same');
+  mounted.push({ ...mounted.state, config: { ...mounted.state.config, goal: { ...mounted.state.config.goal, reviewerModel: 'same' } } });
+  await settle();
+  expect(workersRow.hidden).toBe(false);
+  expect(workers.checked).toBe(false);
+  // Workers go on only from the person's own press.
+  const saves = mounted.calls.length;
+  (w.document.getElementById('goalReviewerWorkers') as HTMLButtonElement).click();
+  await settle();
+  expect(mounted.calls).toHaveLength(saves + 1);
+  expect(mounted.calls.at(-1)?.multiAgent.enabled).toBe(true);
+  expect(mounted.calls.at(-1)?.goal.reviewerModel).toBe('same');
+  mounted.push({ ...mounted.state, config: { ...mounted.state.config, multiAgent: { ...mounted.state.config.multiAgent, enabled: true }, goal: { ...mounted.state.config.goal, reviewerModel: 'same' } } });
+  await settle();
+  expect(workersRow.hidden).toBe(true);
+});
+
+// CodeRabbit on #1879: the press hides its own row, and a refused save must not leave Sub-agents shown on.
+it('keeps the keyboard on the reviewer choice when its Sub-agents row hides, and unticks Sub-agents when the save is refused', async () => {
+  const mounted = await mountChat({});
+  const w = mounted.window;
+  const reviewer = w.document.getElementById('goalReviewer') as HTMLSelectElement;
+  const button = w.document.getElementById('goalReviewerWorkers') as HTMLButtonElement;
+  const workers = w.document.getElementById('homeMaEnabled') as HTMLInputElement;
+  mounted.push({ ...mounted.state, config: { ...mounted.state.config, goal: { ...mounted.state.config.goal, reviewerModel: 'same' } } });
+  await settle();
+  // An invalid command rule refuses every save until it is fixed.
+  const rules = w.document.getElementById('commandAllowlistRules') as HTMLTextAreaElement;
+  rules.value = 'git status; whoami';
+  const saves = mounted.calls.length;
+  button.focus();
+  button.click();
+  await settle();
+  expect(mounted.calls).toHaveLength(saves);
+  expect(workers.checked).toBe(false);
+  expect(w.document.activeElement).toBe(button);
+  rules.value = '';
+  button.click();
+  await settle();
+  expect(mounted.calls.at(-1)?.multiAgent.enabled).toBe(true);
+  expect(w.document.activeElement).toBe(reviewer);
+  mounted.push({ ...mounted.state, config: { ...mounted.state.config, multiAgent: { ...mounted.state.config.multiAgent, enabled: true }, goal: { ...mounted.state.config.goal, reviewerModel: 'same' } } });
+  await settle();
+  expect((w.document.getElementById('goalReviewerWorkersRow') as HTMLElement).hidden).toBe(true);
+  expect(w.document.activeElement).toBe(reviewer);
+});
+
 // #1402: long turns continue in a fresh one, every 30 minutes unless changed or off.
 it('starts a fresh turn after 30 minutes unless changed, and saves Off', async () => {
   const mounted = await mountChat({});
@@ -4718,6 +5268,153 @@ it('offers where the built-in browser minimizes to, only while it is the chosen 
   choice.dispatchEvent(new w.Event('change', { bubbles: true }));
   await settle();
   expect(mounted.calls.at(-1)?.ui.cosBrowserMinimize).toBe('tray');
+});
+
+// #1804 (Haz's review): the choice sits right under the permission to control the mouse and keyboard.
+it('offers to ask before using the mouse and keyboard, off by default, under the control permission, and saves it', async () => {
+  const mounted = await mountChat({});
+  const w = mounted.window;
+  const choice = w.document.getElementById('desktopAsk') as HTMLSelectElement;
+  const row = choice.closest<HTMLElement>('.desktop-ask-row')!;
+  expect(row.previousElementSibling!.querySelector('[data-cap="control"]')).not.toBeNull();
+  expect([...choice.options].map(option => option.value)).toEqual(['off', 'active', 'always']);
+  expect([...choice.options].map(option => option.textContent)).toEqual(['Off', "Ask while I'm using the computer", 'Always ask']);
+  expect(choice.value).toBe('off');
+  expect(row.textContent).toContain('Browser steps never ask');
+  choice.value = 'active';
+  choice.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle();
+  expect(mounted.calls.at(-1)?.ui.desktopAsk).toBe('active');
+  // A saved choice is shown; where the app cannot tell when the computer was last used, the row is hidden.
+  const state = structuredClone(mounted.state);
+  state.config.ui = { ...state.config.ui, desktopAsk: 'always' };
+  mounted.push(state);
+  await settle();
+  expect(choice.value).toBe('always');
+  expect(row.hidden).toBe(false);
+  const linux = structuredClone(state);
+  linux.platform = { ...(linux.platform ?? {}), family: 'linux', name: 'Linux', desktopAutomation: false };
+  mounted.push(linux);
+  await settle();
+  expect(row.hidden).toBe(true);
+});
+
+// CodeRabbit on #1864 (Haz's keyboard condition): the question waits in the app's window too, reachable by keyboard.
+it('shows a waiting desktop question in the app without taking the focus, and answers it from there', async () => {
+  let listener: ((pending: unknown) => void) | null = null;
+  const answer = vi.fn(async () => ({ ok: true, data: true }));
+  const pending = { id: 'ask-1', title: 'Chat On Steroids wants to use your mouse and keyboard', step: 'Open notepad.exe', chat: 'Release notes' };
+  const mounted = await mountChat({}, [], {
+    desktopAskPending: async () => ({ ok: true, data: pending }),
+    onDesktopAskPending: (fn: (pending: unknown) => void) => { listener = fn; return () => {}; },
+    answerDesktopAsk: answer
+  });
+  const doc = mounted.window.document;
+  const notice = doc.getElementById('desktopAskNotice')!;
+  // Already waiting when the window opened: shown at once.
+  await waitFor(() => expect(notice.hidden).toBe(false));
+  expect(notice.textContent).toContain('Chat On Steroids wants to use your mouse and keyboard');
+  expect(notice.textContent).toContain('Open notepad.exe · Release notes');
+  // It never takes the focus by itself: the message box keeps it.
+  const box = doc.getElementById('chatInput') as HTMLTextAreaElement;
+  box.focus();
+  listener!({ ...pending, id: 'ask-2', step: 'Click', chat: '' });
+  expect(doc.activeElement).toBe(box);
+  expect(notice.textContent).toContain('Click');
+  expect(notice.textContent).not.toContain('·');
+  // Reachable by keyboard: plain buttons, answered from here.
+  const go = doc.getElementById('desktopAskGo') as HTMLButtonElement;
+  go.focus();
+  expect(doc.activeElement).toBe(go);
+  go.click();
+  expect(answer).toHaveBeenCalledWith('ask-2', 'go');
+  (doc.getElementById('desktopAskNotNow') as HTMLButtonElement).click();
+  expect(answer).toHaveBeenLastCalledWith('ask-2', 'not-now');
+  // Answered here or in the corner panel: main ends the question and the notice goes.
+  listener!(null);
+  expect(notice.hidden).toBe(true);
+  answer.mockClear();
+  go.click();
+  expect(answer).not.toHaveBeenCalled();
+});
+
+// CodeRabbit on #1864: a refused save (an invalid command rule) must not leave the choice showing what was not saved.
+it('shows the saved desktop ask choice again when the save is refused', async () => {
+  const mounted = await mountChat({});
+  const w = mounted.window;
+  const choice = w.document.getElementById('desktopAsk') as HTMLSelectElement;
+  (w.document.getElementById('commandAllowlistRules') as HTMLTextAreaElement).value = 'git status; whoami';
+  const saves = mounted.calls.length;
+  choice.focus();
+  choice.value = 'always';
+  choice.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle();
+  expect(mounted.calls).toHaveLength(saves);
+  expect(choice.value).toBe('off');
+});
+
+// #1833: Setup's last step offers the first-run tour once; Settings replays it, never offering it again.
+it('offers the tour after Setup only while it was never taken, and replays it from Settings', async () => {
+  const done = vi.fn(async () => ({ ok: true, data: undefined }));
+  const mounted = await mountChat({}, [], { markTourDone: done });
+  const w = mounted.window;
+  const offer = w.document.getElementById('tourOffer')!;
+  w.document.getElementById('readyStart')!.click();
+  await settle();
+  expect(offer.hidden).toBe(false);
+  (w.document.getElementById('tourOfferNo') as HTMLButtonElement).click();
+  await settle();
+  expect(offer.hidden).toBe(true);
+  expect(done).toHaveBeenCalledTimes(1);
+  // Once taken, Start a chat offers nothing.
+  mounted.push({ ...mounted.state, config: { ...mounted.state.config, ui: { ...mounted.state.config.ui, tourDone: true } } });
+  await settle();
+  w.document.getElementById('readyStart')!.click();
+  await settle();
+  expect(offer.hidden).toBe(true);
+  expect(w.document.getElementById('takeTour')!.textContent).toBe('Take the tour again');
+});
+
+// CodeRabbit on #1867: Settings' replay starts on the next frame; leaving chat before it must cancel it.
+it('cancels a tour replay that has not started yet when the person leaves the chat screen', async () => {
+  const done = vi.fn(async () => ({ ok: true, data: undefined }));
+  const mounted = await mountChat({}, [], { markTourDone: done });
+  const w = mounted.window;
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames[id - 1] = () => undefined; });
+  try {
+    (w.document.getElementById('takeTour') as HTMLButtonElement).click();
+    expect(frames).toHaveLength(1);
+    (w.document.querySelector('button[data-tab="general"]') as HTMLButtonElement).click();
+    for (const frame of frames.splice(0)) frame(0);
+    await settle();
+    expect(done).not.toHaveBeenCalled();
+    expect(w.document.getElementById('tourCard')!.hidden).toBe(true);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+// CodeRabbit on #1867: an answer in this window counts at once; a write that failed says so.
+it('offers the tour no second time in this window once answered, and says when that answer could not be saved', async () => {
+  const done = vi.fn(async () => ({ ok: true, data: undefined }));
+  const mounted = await mountChat({}, [], { markTourDone: done });
+  const w = mounted.window;
+  const offer = w.document.getElementById('tourOffer')!;
+  w.document.getElementById('readyStart')!.click();
+  await settle();
+  (w.document.getElementById('tourOfferNo') as HTMLButtonElement).click();
+  await settle();
+  // No state push since: Start again offers nothing.
+  w.document.getElementById('readyStart')!.click();
+  await settle();
+  expect(offer.hidden).toBe(true);
+  vi.resetModules();
+  const failing = await mountChat({}, [], { markTourDone: vi.fn(async () => ({ ok: false, error: 'disk full' })) });
+  failing.window.document.getElementById('readyStart')!.click();
+  await settle();
+  (failing.window.document.getElementById('tourOfferNo') as HTMLButtonElement).click();
+  await settle();
+  expect([...failing.window.document.querySelectorAll('.toast')].map(node => node.textContent)).toContain("The tour choice couldn't be saved, so it may be offered again.");
 });
 
 // Codex's "Enter key behavior", in General.
@@ -4954,6 +5651,17 @@ describe('phone notifications in Settings', () => {
     for (const id of ['phonePushTopic', 'phonePushCopyTopic', 'phonePushTest', 'phonePushDetails']) expect(advanced.contains(doc.getElementById(id))).toBe(false);
     (doc.getElementById('phonePushCopyTopic') as HTMLButtonElement).click();
     await waitFor(() => expect(writeClipboard).toHaveBeenCalledWith('cos-fixturetopic234567'));
+  });
+
+  it('keeps quiet hours visible and saved with phone notifications off, since sounds follow them too (Haz on #1830)', async () => {
+    const mounted = await withPhone(phone({ enabled: false }));
+    const doc = mounted.window.document;
+    const quiet = doc.getElementById('phonePushQuiet') as HTMLSelectElement;
+    expect(doc.getElementById('phonePushOptions')!.hidden).toBe(true);
+    expect(doc.getElementById('phonePushOptions')!.contains(quiet)).toBe(false);
+    expect(quiet.closest('[hidden]')).toBeNull();
+    change(doc, 'phonePushQuiet', '22:00-07:00');
+    await waitFor(() => expect(mounted.calls.at(-1)?.ui.phonePush).toMatchObject({ enabled: false, quietHours: { from: '22:00', to: '07:00' } }));
   });
 
   it('saves when a chat counts as finished, quiet hours shown in local time, and the details switch', async () => {

@@ -1,9 +1,19 @@
 import { describe, it, expect } from 'vitest';
 import { appearanceSchema } from '../src/main/appearance-schema.js';
 import { ACCENT_PRESETS, APPEARANCE_STYLES, cyberpunkAppearance, defaultAppearance, effectivePalette, mergeAppearance,
-  mixColor, paletteTokens, presetAppearance, contrastRatio, readableInk } from '../src/shared/appearance.js';
+  mixColor, paletteTokens, presetAppearance, contrastRatio, readableInk, resolveTheme } from '../src/shared/appearance.js';
 import { titleBarOverlayForTheme, windowBackgroundForTheme } from '../src/main/window-layout.js';
 import { appearanceWithPreset } from '../src/renderer/appearance.js';
+
+// #1914: "System" follows the operating system's light or dark mode; Light and Dark stay fixed.
+it('shows the system\'s theme for System, and the chosen one otherwise', () => {
+  expect(resolveTheme('system', true)).toBe('dark');
+  expect(resolveTheme('system', false)).toBe('light');
+  expect(resolveTheme('light', true)).toBe('light');
+  expect(resolveTheme('dark', false)).toBe('dark');
+  // A value from an older or damaged config is the long-standing default.
+  expect(resolveTheme(undefined, false)).toBe('dark');
+});
 
 describe('custom appearance', () => {
   it('preserves Projects or Inbox across every visual preset while applying the entire new palette', () => {

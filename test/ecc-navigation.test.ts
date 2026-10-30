@@ -120,12 +120,12 @@ describe('standalone ECC library navigation', () => {
       const reset = vi.fn();
       const factory = new Function(
         'document', '$', 'api', 'settingsSearch', 'openSkillsLibrary',
-        'placePermissions', 'refreshUsage', 'openChatView', 'chatVisible', 'stickToNewest', 'FEEDS',
+        'placePermissions', 'refreshUsage', 'openChatView', 'chatVisible', 'stickToNewest', 'FEEDS', 'stopTour',
         `${compiled}\nreturn showTab;`
       );
       const byId = (id: string): HTMLElement => document.getElementById(id)!;
       const showTab = factory(document, byId, { refreshUpdate: vi.fn() },
-        { reset }, openSkills, movePermissions, vi.fn(), vi.fn(), visible, vi.fn(), []);
+        { reset }, openSkills, movePermissions, vi.fn(), vi.fn(), visible, vi.fn(), [], vi.fn());
 
       byId('sidebarECC').click();
       const ecc = document.querySelector<HTMLElement>('[data-panel="ecc"]')!;

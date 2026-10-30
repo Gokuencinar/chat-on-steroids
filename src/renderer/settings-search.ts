@@ -102,6 +102,8 @@ export function searchSettings(entries: SettingEntry[], query: string, language 
 export interface SettingsSearch {
   /** Empties the field and brings the page list back. */
   reset(): void;
+  /** Opens a setting's page and marks it, as picking it from this search does (⌘K uses it too, #1884). */
+  reveal(entry: SettingEntry): void;
 }
 
 export function initSettingsSearch(options: { open(tab: string): void; shown(): boolean }): SettingsSearch {
@@ -150,7 +152,14 @@ export function initSettingsSearch(options: { open(tab: string): void; shown(): 
       marked = entry.target;
       marked.classList.add('is-found');
       markTimer = window.setTimeout(() => { marked?.classList.remove('is-found'); marked = null; }, MARK_MS);
-      entry.target.querySelector<HTMLElement>('input:not([type="hidden"]), select, textarea, button')?.focus({ preventScroll: true });
+      const control = entry.target.querySelector<HTMLElement>('input:not([type="hidden"]), select, textarea, button');
+      if (control) control.focus({ preventScroll: true });
+      else {
+        // A section heading can itself be a search result and has no child control.
+        // Focus it after the search modal closes so keyboard users land where they navigated.
+        if (!entry.target.hasAttribute('tabindex')) entry.target.tabIndex = -1;
+        entry.target.focus({ preventScroll: true });
+      }
     });
   };
 
@@ -215,5 +224,5 @@ export function initSettingsSearch(options: { open(tab: string): void; shown(): 
     field.select();
   });
   show(false);
-  return { reset };
+  return { reset, reveal: open };
 }
