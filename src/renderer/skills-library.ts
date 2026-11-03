@@ -1,6 +1,6 @@
 import type { AppApi } from '../preload/index.js';
 import { ECC_CATALOG } from '../shared/ecc-catalog.js';
-import { parseGitHubSkillUrl, type GitHubSkillUpdateCheck, type ManagedSkill } from '../shared/skills.js';
+import { MAX_SKILLS, parseGitHubSkillUrl, type GitHubSkillUpdateCheck, type ManagedSkill } from '../shared/skills.js';
 import { $, el, icon, initCardMenuDismissal, run, toast } from './dom.js';
 import { t, tn, ui } from './i18n.js';
 import { initEccWorkspace } from './ecc-workspace.js';
@@ -10,6 +10,10 @@ export function initSkillsLibrary(api: AppApi): () => void {
   initCardMenuDismissal();
   let skills: ManagedSkill[] = [];
   let epoch = 0;
+  // Until a list arrives the header says Loading…; a failed first load says so instead of loading for good.
+  let loaded = false;
+  // The first load failed and no list arrived since: the list says so, also when the search repaints it.
+  let loadFailed = false;
   const checks = new Map<string, GitHubSkillUpdateCheck>();
   const checking = new Set<string>();
   let linkTarget: ManagedSkill | null = null;
@@ -162,6 +166,11 @@ export function initSkillsLibrary(api: AppApi): () => void {
     renderRecommended();
     renderEccCatalog();
     const host = $('skillsInstalled');
+    if (loadFailed) {
+      ui($('skillsCount'), 'textContent', () => '');
+      host.replaceChildren(el('p', 'plugin-no-results muted', () => t('Skills could not be loaded.')));
+      return;
+    }
     const query = $<HTMLInputElement>('skillsSearch').value.trim().toLocaleLowerCase();
     const visible = skills.filter(skill => `${skill.id} ${skill.name} ${skill.description}`.toLocaleLowerCase().includes(query));
     ui($('skillsCount'), 'textContent', () => tn('{0} skill', '{0} skills', skills.length));
@@ -208,7 +217,7 @@ export function initSkillsLibrary(api: AppApi): () => void {
   };
 
   const setSkills = (next: ManagedSkill[]): void => {
-    skills = next;
+    skills = next; loaded = true; loadFailed = false;
     for (const [id, check] of checks) {
       if (skills.find(skill => skill.id === id)?.origin?.revision !== check.originRevision) checks.delete(id);
     }
@@ -216,17 +225,24 @@ export function initSkillsLibrary(api: AppApi): () => void {
     render();
   };
 
-  const update = async (request: Promise<{ ok: true; data: ManagedSkill[] | null } | { ok: false; error: string }>): Promise<boolean> => {
+  /**
+   * Applies the newest request's list. While no list has arrived yet, the newest request ending without one
+   * decides what the page shows: a failed load says so, and a change that ended without a list (a cancelled
+   * import) loads again rather than leaving "Loading…" for good. An older request says nothing (CodeRabbit on #2002).
+   */
+  const update = async (request: Promise<{ ok: true; data: ManagedSkill[] | null } | { ok: false; error: string }>, load = false): Promise<boolean> => {
     const own = ++epoch;
     const next = await run(request);
-    if (!next || own !== epoch) return false;
-    setSkills(next); return true;
+    if (own !== epoch) return false;
+    if (next) { setSkills(next); return true; }
+    if (!loaded) { if (load) { loadFailed = true; render(); } else void loadList(); }
+    return false;
   };
 
   const confirmCompleteEccPack = (pack: { members?: string[] }): void => {
     document.getElementById('eccCompleteInstallDialog')?.remove();
     const missing = (pack.members ?? []).filter(id => !skills.some(skill => skill.id === id)).length;
-    const free = 64 - skills.length;
+    const free = MAX_SKILLS - skills.length;
     const dialog = document.createElement('dialog');
     dialog.id = 'eccCompleteInstallDialog'; dialog.className = 'plugin-dialog pet-delete-dialog';
     const head = el('div', 'plugin-dialog-head');
@@ -236,7 +252,7 @@ export function initSkillsLibrary(api: AppApi): () => void {
     close.type = 'button'; close.addEventListener('click', () => dialog.close()); head.append(heading, close);
     const body = el('div', 'plugin-dialog-body');
     body.append(el('p', '', () => t('Includes 8 CoS workflows and 25 source-verified ECC Skills. Existing and customized Skills will not be overwritten. No new hooks or permissions are installed.')));
-    body.append(el('p', 'muted', () => t('{0} new Skills to install · {1} free library slots (64 maximum)', [missing, free])));
+    body.append(el('p', 'muted', () => t('{0} new Skills to install · {1} free library slots (128 maximum)', [missing, free])));
     if (missing > free) body.append(el('p', 'muted', () => t('Not enough room for the complete ECC pack. Remove unused Skills first.')));
     const actions = el('div', 'pet-delete-actions');
     const cancel = el('button', 'btn', () => t('Cancel')) as HTMLButtonElement;
@@ -388,8 +404,9 @@ export function initSkillsLibrary(api: AppApi): () => void {
   $('skillsSearch').addEventListener('input', () => { eccCatalogLimit = 18; render(); });
   document.getElementById('eccCatalogSearch')?.addEventListener('input', () => { eccCatalogLimit = 18; renderEccCatalog(); });
   document.getElementById('eccCatalogMore')?.addEventListener('click', () => { eccCatalogLimit += 24; renderEccCatalog(); });
+  const loadList = (): Promise<boolean> => update(api.listManagedSkills(), true);
   const refresh = (force: boolean): void => {
-    void (async () => { if (await update(api.listManagedSkills())) await checkUpdates(force); })();
+    void (async () => { if (await loadList()) await checkUpdates(force); })();
   };
   $('skillsRefresh').addEventListener('click', () => refresh(true));
   for (const [id, kind] of [['skillsImportFolder', 'folder'], ['skillsImportFile', 'file']] as const) {
@@ -461,7 +478,7 @@ export function initSkillsLibrary(api: AppApi): () => void {
       ui(githubSubmit, 'textContent', () => t(linkTarget ? 'Link source' : 'Import skill'));
     }
   })());
-  void update(api.listManagedSkills());
+  void loadList();
   if (typeof api.listRecommendedSkills === 'function') void run(api.listRecommendedSkills()).then(list => { if (list) { recommended = list; renderRecommended(); } });
   const refreshEccWorkspace = initEccWorkspace(api);
   return () => { refresh(false); refreshEccWorkspace(); };

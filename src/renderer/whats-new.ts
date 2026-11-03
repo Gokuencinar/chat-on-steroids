@@ -14,6 +14,16 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.53': {
+    lead: () => t('Move chats between projects, chats that keep going, and an extension that updates during long runs.'),
+    highlights: [
+      { icon: 'i-folder', title: () => t('Move chats between projects'), text: () => t('Drag a chat onto a project, or use Move to project in its menu. Undo puts it back.') },
+      { icon: 'i-retry', title: () => t('Chats keep going'), text: () => t("When a chat's next step is not picked up, the app keeps trying, tells you, and offers Continue now.") },
+      { icon: 'i-bolt', title: () => t('Big chats stay fast'), text: () => t('Very long chats no longer slow the app down.') },
+      { icon: 'i-clock', title: () => t('Message times'), text: () => t('Turn on Show message times in Settings → General to see when each message was sent.') },
+      { icon: 'i-lock', title: () => t('Your mouse stays yours'), text: () => t('Only chats this app can name use your screen, mouse and keyboard.') }
+    ]
+  },
   '2.1.52': {
     lead: () => t("A reviewer for Goal steps, a theme that follows your system, and a question before the mouse and keyboard."),
     highlights: [
@@ -83,7 +93,7 @@ const RELEASES: Readonly<Record<string, Release>> = {
     lead: () => t('ECC All Workflows now offers a complete one-click pack with your 25 verified ECC Skills.'),
     highlights: [
       { icon: 'i-skill', title: () => t('Install all ECC Skills together'), text: () => t('Choose the 8-workflow pack or confirm the complete 33-Skill installation from one ECC card.') },
-      { icon: 'i-lock', title: () => t('Protect your custom Skills'), text: () => t('Existing Skills are preserved; hashes, conflicts and the 64-Skill limit are checked before installing.') }
+      { icon: 'i-lock', title: () => t('Protect your custom Skills'), text: () => t('Existing Skills are preserved; hashes, conflicts and the 128-Skill limit are checked before installing.') }
     ]
   },
   '2.1.43': {

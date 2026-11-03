@@ -26,6 +26,7 @@ import { initPlugins, applyPluginsState } from './plugins.js';
 import { initBrowserPreferences } from './browser-preferences.js';
 import { initSetupGuide } from './setup-guide.js';
 import { initAppearance } from './appearance.js';
+import { initKeychainNotice } from './keychain-notice.js';
 import { initDesktopAskNotice } from './desktop-ask-notice.js';
 import { initPet } from './pet.js';
 import { initPets } from './pets.js';
@@ -68,7 +69,7 @@ import {
   WRITE_CAPABILITIES
 } from '../shared/types.js';
 import type { SwarmState } from '../shared/session.js';
-import { $, ago, disclosureChevron, el, elapsedDurationText, icon, run, shortAgo, toast } from './dom.js';
+import { $, ago, disclosureChevron, el, elapsedDurationText, icon, paintWhenShown, run, shortAgo, toast } from './dom.js';
 import { chatApply, chatSettingsPatch, chatVisible, initChat, openChatSearch, openChatView, openFeedback } from './chat.js';
 import { publishStopNoticeTexts } from './stop-notices.js';
 import { publishMainTexts } from './main-texts.js';
@@ -82,6 +83,7 @@ declare global {
 
 const api = window.api;
 // First: main announces a Keychain read before it starts and may not get through again until it ends.
+initKeychainNotice(api);
 initDesktopAskNotice(api);
 initLanguage();
 initLayoutPreviews();
@@ -595,6 +597,88 @@ function desktopAskRow(): HTMLElement {
   return row;
 }
 
+/**
+ * Desktop control for a call the app can't tie to a chat (2026-10-30): off unless chosen, because
+ * with one ChatGPT account on several computers such a call can come from another computer's chat.
+ */
+function desktopUnattributedRow(): HTMLElement {
+  const row = el('label', 'tool desktop-unattributed-row');
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.id = 'desktopUnattributed';
+  input.addEventListener('change', () => void save());
+  const body = el('span');
+  body.append(el('strong', '', () => t('Allow desktop control from calls without a known chat')),
+    el('em', '', () => t("Normally the screen, mouse and keyboard are used only for a chat the app can name. With one ChatGPT account on several computers, a call it can't name may come from another computer's chat.")));
+  row.append(input, body);
+  return row;
+}
+
+function linuxDesktopRow(): HTMLElement {
+  const row = el('label', 'tool linux-desktop-row');
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.id = 'linuxDesktopEnabled';
+  input.addEventListener('change', () => void save());
+  const body = el('span');
+  body.append(el('strong', '', () => t('Allow native Linux Desktop access')),
+    el('em', '', () => t('Off by default. Allows read-only GNOME display screenshots only with Screen permission and operating-system consent. No native input or accessibility control is available.')));
+  row.append(input, body);
+  return row;
+}
+
+let linuxScreenshotConsentBusy = false;
+function linuxScreenshotConsentRow(): HTMLElement {
+  const row = el('div', 'tool is-static linux-consent-row');
+  const body = el('span');
+  body.append(
+    el('strong', '', () => t('Test GNOME screenshot permission')),
+    el('em', '', () => t('Click while the Chat On Steroids window is active. If GNOME asks, choose Allow. The screenshot is discarded.'))
+  );
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'linuxScreenshotConsent';
+  ui(button, 'textContent', () => t('Request screenshot permission'));
+  button.disabled = true;
+  const status = el('em', 'linux-consent-result');
+  status.id = 'linuxScreenshotConsentResult';
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-live', 'polite');
+  button.addEventListener('click', async () => {
+    if (linuxScreenshotConsentBusy || button.disabled) return;
+    const hadFocus = document.activeElement === button;
+    linuxScreenshotConsentBusy = true;
+    button.disabled = true;
+    status.textContent = t('Waiting for GNOME screenshot permission…');
+    try {
+      const reply = await api.linuxScreenshotConsent();
+      status.textContent = reply.ok
+        ? t('Screenshot permission confirmed. No image was saved.')
+        : t('Screenshot permission request failed: {0}', [
+          reply.error === 'Screenshot permission can be requested only from the Chat On Steroids main window.' ||
+          reply.error === 'A screenshot permission request is already running.'
+            ? t(reply.error) : t('GNOME screenshot permission could not be confirmed.')
+        ]);
+    } catch {
+      status.textContent = t('Screenshot permission request failed: {0}', [
+        t('GNOME screenshot permission could not be confirmed.')
+      ]);
+    } finally {
+      linuxScreenshotConsentBusy = false;
+      const config = state?.config;
+      button.disabled = !config || config.ui.linuxDesktopEnabled !== true || config.capabilities.screen !== true;
+      // A disabled button can drop keyboard focus. Restore it only when the
+      // person originally focused this button and has not moved elsewhere.
+      const active = document.activeElement;
+      if (hadFocus && !button.disabled && (!active || active === button ||
+          active === document.body || active === document.documentElement)) button.focus();
+    }
+  });
+  body.append(button, status);
+  row.append(body);
+  return row;
+}
+
 function buildGroups(): void {
   const permissionGroups = GROUPS.map((group) => {
     const box = document.createElement('input');
@@ -621,7 +705,8 @@ function buildGroups(): void {
       body.append(el('strong', '', () => t(CAPABILITY_LABELS[cap])), el('em', '', () => t(CAPABILITY_DETAILS[cap])));
       label.append(input, body);
       tools.append(label);
-      if (cap === 'control') tools.append(desktopAskRow());
+      if (cap === 'control') tools.append(desktopAskRow(), desktopUnattributedRow());
+      if (cap === 'screen') tools.append(linuxDesktopRow(), linuxScreenshotConsentRow());
     }
     tools.append(toolNames([]));
     if (group.id === 'run') tools.append(buildCommandAllowlist());
@@ -826,6 +911,8 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
       chatBrowser: $<HTMLSelectElement>('chatBrowser').value as ChatBrowser,
       cosBrowserMinimize: $<HTMLSelectElement>('cosBrowserMinimize').value === 'tray' ? 'tray' : 'taskbar',
       desktopAsk: ($<HTMLSelectElement>('desktopAsk').value || 'off') as NonNullable<Config['ui']['desktopAsk']>,
+      desktopUnattributed: $<HTMLInputElement>('desktopUnattributed').checked,
+      linuxDesktopEnabled: $<HTMLInputElement>('linuxDesktopEnabled').checked,
       finishTool: $<HTMLInputElement>('finishTool').checked,
       finishHoldOnStop: $<HTMLInputElement>('finishHoldOnStop').checked,
       planBackend: $<HTMLSelectElement>('planBackend').value as 'chatgpt' | 'api',
@@ -858,6 +945,7 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
       chatWritingStyle: chatStyleDraft('chatWritingStyle', DEFAULT_CHAT_WRITING_STYLE),
       sendCheckUrl: sendCheckDraft(previous),
       followOutput: $<HTMLInputElement>('followOutput').checked,
+      showMessageTimes: $<HTMLInputElement>('showMessageTimes').checked,
       mentionCore: $<HTMLInputElement>('mentionCore').checked,
       mentionPlugins: $<HTMLInputElement>('mentionPlugins').checked,
       privacyScreenshots: $<HTMLInputElement>('privacyScreenshots').checked,
@@ -936,6 +1024,18 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
     }
     if (state && (!requestedSettings || requestedSettings.controlApi?.enabled === patch.controlApi?.enabled)) {
       $<HTMLInputElement>('controlApiEnabled').checked = state.config.controlApi?.enabled === true;
+    }
+    // And for desktop control without a known chat (CodeRabbit on #1938): a box shown off while the
+    // saved value is still on would misstate what the desktop tools allow.
+    if (state && (!requestedSettings || requestedSettings.ui.desktopUnattributed === patch.ui.desktopUnattributed)) {
+      $<HTMLInputElement>('desktopUnattributed').checked = state.config.ui.desktopUnattributed === true;
+    }
+    if (state && (!requestedSettings || requestedSettings.ui.linuxDesktopEnabled === patch.ui.linuxDesktopEnabled)) {
+      $<HTMLInputElement>('linuxDesktopEnabled').checked = state.config.ui.linuxDesktopEnabled === true;
+    }
+    // And message times: a switch left on after a failed save would show what the setting hides.
+    if (state && (!requestedSettings || requestedSettings.ui.showMessageTimes === patch.ui.showMessageTimes)) {
+      $<HTMLInputElement>('showMessageTimes').checked = state.config.ui.showMessageTimes === true;
     }
     if (state && (!requestedSettings || requestedSettings.projects?.codeCheckpoints === patch.projects?.codeCheckpoints)) {
       $<HTMLInputElement>('codeCheckpoints').checked = state.config.projects?.codeCheckpoints === true;
@@ -1719,7 +1819,7 @@ function apply(next: AppState): void {
 
   // ---- health numbers and facts
   paintClock();
-  $('facts').replaceChildren(...facts(next));
+  paintWhenShown($('facts'), () => $('facts').replaceChildren(...facts(next)));
 
   // ---- permissions
   $('readOnlyBtn').classList.toggle('is-on', config.readOnly);
@@ -1784,8 +1884,15 @@ function apply(next: AppState): void {
   applyValue($<HTMLSelectElement>('chatBrowser'), config.ui.chatBrowser ?? 'chrome', previousState?.config.ui.chatBrowser ?? 'chrome');
   applyValue($<HTMLSelectElement>('cosBrowserMinimize'), config.ui.cosBrowserMinimize ?? 'taskbar', previousState?.config.ui.cosBrowserMinimize ?? 'taskbar');
   applyValue($<HTMLSelectElement>('desktopAsk'), config.ui.desktopAsk ?? 'off', previousState?.config.ui.desktopAsk ?? 'off');
+  applyChecked($<HTMLInputElement>('desktopUnattributed'), config.ui.desktopUnattributed === true, previousState?.config.ui.desktopUnattributed === true);
+  applyChecked($<HTMLInputElement>('linuxDesktopEnabled'), config.ui.linuxDesktopEnabled === true, previousState?.config.ui.linuxDesktopEnabled === true);
   // The system says when it was last used only on macOS and Windows; elsewhere nothing would ask.
   ($('desktopAsk').closest('.desktop-ask-row') as HTMLElement).hidden = !['macos', 'windows'].includes(next.platform?.family ?? 'macos');
+  ($('desktopUnattributed').closest('.desktop-unattributed-row') as HTMLElement).hidden = !['macos', 'windows'].includes(next.platform?.family ?? 'macos');
+  ($('linuxDesktopEnabled').closest('.linux-desktop-row') as HTMLElement).hidden = next.platform?.family !== 'linux';
+  ($('linuxScreenshotConsent').closest('.linux-consent-row') as HTMLElement).hidden = next.platform?.family !== 'linux';
+  $<HTMLButtonElement>('linuxScreenshotConsent').disabled = linuxScreenshotConsentBusy ||
+    next.platform?.family !== 'linux' || config.ui.linuxDesktopEnabled !== true || config.capabilities.screen !== true;
   // Only the built-in browser has a window of the app's own to minimize.
   $('cosBrowserMinimizeRow').hidden = (config.ui.chatBrowser ?? 'chrome') !== 'cos';
   $<HTMLSelectElement>('planBackend').value = config.ui.planBackend ?? 'chatgpt';
@@ -1804,7 +1911,7 @@ function apply(next: AppState): void {
     rotate.add(option);
   }
   applyValue(rotate, rotateMinutes, previousState ? String(previousState.config.ui.rotateTurnMinutes ?? 30) : undefined);
-  applyChecked($<HTMLInputElement>('rotateStopFallback'), config.ui.rotateStopFallback === true, previousState?.config.ui.rotateStopFallback);
+  applyChecked($<HTMLInputElement>('rotateStopFallback'), config.ui.rotateStopFallback !== false, previousState?.config.ui.rotateStopFallback);
   $<HTMLInputElement>('rotateStopFallback').disabled = (config.ui.rotateTurnMinutes ?? 30) === 0;
   applyChecked($<HTMLInputElement>('backgroundChats'), config.ui.backgroundChats === true, previousState?.config.ui.backgroundChats);
   applyValue($<HTMLSelectElement>('backgroundPlacement'), config.ui.backgroundPlacement ?? 'window', previousState?.config.ui.backgroundPlacement ?? 'window');
@@ -1851,6 +1958,9 @@ function apply(next: AppState): void {
     applyValue(sendCheckField, config.ui.sendCheckUrl ?? '', previousState ? previousState.config.ui.sendCheckUrl ?? '' : undefined);
   sendCheckValid();
   applyChecked($<HTMLInputElement>('followOutput'), config.ui.followOutput !== false, previousState?.config.ui.followOutput);
+  applyChecked($<HTMLInputElement>('showMessageTimes'), config.ui.showMessageTimes === true, previousState?.config.ui.showMessageTimes === true);
+  // Every chat row carries its time; the stylesheet shows it above each message only while this is on.
+  document.documentElement.classList.toggle('show-message-times', config.ui.showMessageTimes === true);
   applyChecked($<HTMLInputElement>('mentionCore'), config.ui.mentionCore !== false, previousState?.config.ui.mentionCore);
   applyChecked($<HTMLInputElement>('mentionPlugins'), config.ui.mentionPlugins === true, previousState?.config.ui.mentionPlugins);
   applyChecked($<HTMLInputElement>('controlApiEnabled'), config.controlApi?.enabled === true, previousState?.config.controlApi?.enabled);
@@ -1915,7 +2025,7 @@ function apply(next: AppState): void {
   // The add button is the call to action until a folder is shared, then it quiets to done.
   $('wizAddFolder').dataset.tone = config.roots.length > 0 ? 'ok' : 'off';
   // One folder per line: they are paths, and a row of them wraps mid-name.
-  $('wizFolders').replaceChildren(...(config.roots.length === 0
+  paintWhenShown($('wizFolders'), () => $('wizFolders').replaceChildren(...(config.roots.length === 0
     ? [(() => {
       // Empty is an invitation, not a hole: the whole area chooses a folder, like the button.
       const row = el('li', 'is-empty');
@@ -1926,7 +2036,7 @@ function apply(next: AppState): void {
       row.append(pick);
       return row;
     })()]
-    : config.roots.map((root) => { const row = el('li'); row.append(icon('i-folder'), el('span', '', `/${root.name}`)); return row; })));
+    : config.roots.map((root) => { const row = el('li'); row.append(icon('i-folder'), el('span', '', `/${root.name}`)); return row; }))));
   const secureStorageAvailable = next.secureStorage?.available ?? true;
   const apiKey = $<HTMLInputElement>('apiKey');
   ui(apiKey, 'placeholder', () => next.hasApiKey ? t("•••••••• stored") : 'sk-…');
@@ -1998,7 +2108,7 @@ function apply(next: AppState): void {
           : t("ChatGPT ran a tool {0} — the whole chain works.", [ago(ranAt)]));
 
   const cards = $('connectorCards');
-  cards.replaceChildren(...connectorCards(next));
+  paintWhenShown(cards, () => cards.replaceChildren(...connectorCards(next)));
 
   // Step marks: everything before the first unfinished step counts as done.
   const order = ['browser', 'folder', 'access', 'tunnel', 'key', 'connect', 'chatgpt'];
@@ -2348,7 +2458,7 @@ function paintReady(shown: string[], done: Set<string>, cosBrowser: boolean, all
   $('readyStart').hidden = !allSet;
   step('ready').classList.toggle('is-all-set', allSet);
   const list = $('readyChecks');
-  const rows = shown.map(name => {
+  paintWhenShown(list, () => list.replaceChildren(...shown.map(name => {
     const check = READY_CHECKS[name]!;
     const passed = done.has(name);
     const narrowed = name === 'access' && limited;
@@ -2367,8 +2477,7 @@ function paintReady(shown: string[], done: Set<string>, cosBrowser: boolean, all
       row.append(go);
     }
     return row;
-  });
-  list.replaceChildren(...rows);
+  })));
 }
 
 /** A connector's newest evidence that ChatGPT uses it: this run's, else what earlier runs proved. */
@@ -2982,6 +3091,7 @@ for (const id of [
   'playfulContinue',
   'announceTurns',
   'followOutput',
+  'showMessageTimes',
   'followUp',
   'enterSends',
   'turnNotifications',
@@ -3020,6 +3130,17 @@ $('soundCues').addEventListener('change', event => {
 });
 api.onSoundCue?.(playSoundCue);
 
+/**
+ * A plain web link outside the chat (the Usage price links, Send feedback's guide link): the window
+ * denies new windows, so without this it did nothing (design audit 2026-11-01). Chat links route
+ * themselves and mark the click handled; the main process validates the address again.
+ */
+function openPlainWebLink(event: MouseEvent): void {
+  const anchor = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a[href]');
+  if (!anchor || event.defaultPrevented || !/^https?:\/\//i.test(anchor.href)) return;
+  event.preventDefault();
+  void run(api.openLink(anchor.href, { external: true }));
+}
 document.addEventListener('click', (event) => {
   const target = event.target as HTMLElement;
   if (!target.closest('.connection-anchor') && !$('connectionPopover').contains(target) && !$('connectionPopover').hidden) setConnectionPopover(false);
@@ -3027,7 +3148,11 @@ document.addEventListener('click', (event) => {
   if (external?.dataset.linkExternal) void run(api.openLink(external.dataset.linkExternal, { external: true }));
   const link = target.closest<HTMLElement>('[data-link]');
   if (link?.dataset.link) void run(api.openLink(link.dataset.link));
+  openPlainWebLink(event);
 });
+// A middle-click on the same links (auxclick), so it opens in the browser instead of being denied
+// (CodeRabbit on #2011). Chat links handle their own middle-click and mark it handled.
+document.addEventListener('auxclick', event => { if (event.button === 1) openPlainWebLink(event); });
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || $('connectionPopover').hidden) return;
   setConnectionPopover(false);

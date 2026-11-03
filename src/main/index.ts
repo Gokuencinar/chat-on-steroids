@@ -40,6 +40,7 @@ import { createSoundReadiness, installSoundCues, soundCue, soundQuietHours } fro
 import { DEFAULT_PHONE_PUSH } from '../shared/phone-push.js';
 import { mainText, mainTextTranslations, onMainTextsChange, restoreMainTextTranslations } from './main-texts.js';
 import { isMainText } from '../shared/main-texts.js';
+import { executableFingerprint, initKeychainNotice } from './keychain-notice.js';
 import { pluginManager } from './plugins/manager.js';
 import { sessionActivityExpiresAt, setBrowserOpener, setBrowserWorkArea, shutdownBridge, startBridge } from './bridge.js';
 import { setStuckNotifier } from './stuck-notice.js';
@@ -488,6 +489,11 @@ void app.whenReady().then(async () => {
   initWorkerArchivePath(userData);
   initBrowserProofPath(userData);
   initSecretsPath(userData);
+  initKeychainNotice(userData, {
+    platform: process.platform,
+    contents: () => (window && !window.isDestroyed() ? window.webContents : null),
+    fingerprint: () => executableFingerprint(app.getVersion())
+  });
   initSessionStore(userData);
   // The tunnel program reads proxies only from its environment; the system's setting comes from here (#1255).
   setSystemProxyResolver(url => session.defaultSession.resolveProxy(url));

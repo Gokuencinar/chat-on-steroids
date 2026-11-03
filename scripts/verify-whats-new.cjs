@@ -29,7 +29,7 @@ app.whenReady().then(async () => {
     });
     const state = {config,hasApiKey:false,hasGoalKey:false,resolvedBinary:null,
       status:{state:'disconnected',surfaces:[]},bridge:{running:false,paired:false,present:false},
-      update:{current:params.get('version')||'2.1.52',latest:null,stage:'idle'}};
+      update:{current:params.get('version')||'2.1.53',latest:null,stage:'idle'}};
     const ok=data=>Promise.resolve({ok:true,data});
     window.seenCalls=0; window.openedLinks=[];
     window.api=new Proxy({getState:()=>ok(state),getLog:()=>ok([]),listProjects:()=>ok([]),
@@ -124,7 +124,7 @@ app.whenReady().then(async () => {
     }
 
     // German, the longest of the catalogs here: translated, nothing cut, the actions in view.
-    await open('lang=de&seen=2.1.51&version=2.1.52');
+    await open('lang=de&seen=2.1.52&version=2.1.53');
     await until(`document.getElementById('whatsNewDialog').open`);
     await pause(1100);
     const de=await js(`(()=>{const list=document.getElementById('whatsNewList'),a=document.querySelector('.whats-new-actions').getBoundingClientRect();
@@ -135,20 +135,20 @@ app.whenReady().then(async () => {
     assert.ok(!de.clipped && !de.sideways && de.fits && de.actionsBottom>=8,'German fits without scrolling: '+JSON.stringify(de));
     await shot('whats-new-de.png');
 
-    // The 2.1.52 highlights cover both official v2.1.47 and v2.1.48
-    // but the release-notes link must remain on the personal fork.
-    await open('lang=en&seen=2.1.51&version=2.1.52');
+    // The 2.1.53 highlights cover official v2.1.49/v2.1.50 while the
+    // release-notes link remains on the personal fork.
+    await open('lang=en&seen=2.1.52&version=2.1.53');
     await until(`document.getElementById('whatsNewDialog').open`);
     const latest=await js(`(() => ({
       version:document.getElementById('whatsNewVersion').textContent,
       lead:document.getElementById('whatsNewLead').textContent,
       titles:[...document.querySelectorAll('#whatsNewList b')].map(node=>node.textContent)
     }))()`);
-    assert.equal(latest.version,'Version 2.1.52');
-    assert.match(latest.lead,/^A reviewer for Goal steps/);
-    assert.deepEqual(latest.titles,['Scheduled runs','Goal step reviewer','Follows your system','Asks before taking over','Commit from Review']);
+    assert.equal(latest.version,'Version 2.1.53');
+    assert.match(latest.lead,/^Move chats between projects/);
+    assert.deepEqual(latest.titles,['Move chats between projects','Chats keep going','Big chats stay fast','Message times','Your mouse stays yours']);
     await js(`document.getElementById('whatsNewNotes').click()`);
-    assert.deepEqual(await js('window.openedLinks'),['https://github.com/Gokuencinar/chat-on-steroids/releases/tag/v2.1.52']);
+    assert.deepEqual(await js('window.openedLinks'),['https://github.com/Gokuencinar/chat-on-steroids/releases/tag/v2.1.53']);
 
     // Escape dismisses it the same way.
     await open('seen=2.1.40&version=2.1.41');

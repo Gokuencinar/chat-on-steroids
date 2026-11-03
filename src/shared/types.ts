@@ -189,6 +189,8 @@ export interface UiPrefs {
   sendCheckUrl?: string;
   /** Keep the chat at its end while it grows, here and on ChatGPT, until the reader scrolls up. On unless false. */
   followOutput?: boolean;
+  /** Show each chat message's time above it (the full date on hover). Off unless true (2026-10-30). */
+  showMessageTimes?: boolean;
   /** Add the Chat On Steroids Core mention to the user's own prompts sent from the app. On unless false. */
   mentionCore?: boolean;
   /** Prefer the installed Plugins app on regular COS-managed sends; worker/recovery sends still use Core. Off by default. */
@@ -224,6 +226,8 @@ export interface UiPrefs {
    * message once the stop shows. Missing means off.
    */
   rotateStopFallback?: boolean;
+  /** The default-on stop fallback was applied to this config once (2.1.49). */
+  rotateStopFallbackAdopted?: boolean;
   /** Usage › Other apps: read Codex's and Claude Code's local logs (numbers only). Missing means on. */
   localAppUsage?: boolean;
   /** Codex's "Follow-up behavior": a message typed during a turn joins it (`steer`, the default) or waits for its end (`queue`). */
@@ -252,6 +256,10 @@ export interface UiPrefs {
    * 2-minute Go ahead ('always').
    */
   desktopAsk?: 'off' | 'active' | 'always';
+  /** Desktop control for a call the app cannot tie to a chat. Off unless chosen. */
+  desktopUnattributed?: boolean;
+  /** Separately authorize native Linux accessibility/screenshot access. Missing means off. */
+  linuxDesktopEnabled?: boolean;
   /** Light or Dark stays as chosen; System follows the operating system (#1914). */
   theme: import('./appearance.js').ThemeChoice;
   appearance?: import('./appearance.js').AppearanceSettings;
@@ -734,6 +742,8 @@ export interface CompanionDiagnostics {
   tab: CompanionTabDiagnostics | null;
   /** For the diagnostics report: names, versions, counts and booleans only. Absent from older extensions. */
   environment?: CompanionEnvironment | null;
+  /** The app language this extension worker applied, the one in its storage, and why not (2026-10-30). */
+  language?: { applied: string | null; stored: string | null; error: string | null } | null;
 }
 
 export interface CompanionEnvironment {
