@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.1.54] — First-send model verification and upstream November 6 integration
+
+- Fix the first message of a new or resumed chat: give the native model picker a short,
+  bounded opportunity to finish loading without losing the input or sending twice.
+- After Compact & Resume, invalidate the retired conversation's model observation;
+  existing chats use ChatGPT's current selection unless the person explicitly chooses
+  a new exact model. A configured exact default for a new chat is still enforced.
+- Integrate every upstream/main commit merged through `a5e145c0` (168 new commits
+  since the November 3 integration) while retaining the official stable v2.1.50 base.
+- Include merged improvements to concurrent chats, agent command output, selected-tab
+  following, History Retry, own-sent residue recovery, Linux desktop consent,
+  related project folders, browser appearance, and steps returned to the person.
+- Review and exclude six upstream PRs still open as of November 6, 2026.
+- Preserve nine appearances, ECC v2.2.3 (25 Skills + eight workflows + `/ecc-all`),
+  128 Skills, three dictation routes, visual compact-paste and fork URLs.
+- Produce the local Windows x64 update script
+  `Actualizar-CoS-ECC-Skills-Apariencias-2.1.54.cmd` without installation or publication.
+
 ## [2.1.53] — Official v2.1.50 plus merged November 3 fixes
 
 - Integrate official CoS v2.1.49 and v2.1.50 and every upstream change merged through

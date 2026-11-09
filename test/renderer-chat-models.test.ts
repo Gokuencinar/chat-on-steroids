@@ -110,7 +110,9 @@ it('derives the effort shortcut from slider, session and account changes and dis
   applyComposerSessionModel('single', { model: 'instant', reasoningEffort: 'none', observedAt: 5 });
   expect(spark.disabled).toBe(true);
   spark.click();
-  expect(composerSendModel()).toEqual({ model: 'instant', reasoningEffort: 'none' });
+  // Existing chats keep the selection already in ChatGPT, even if its last
+  // observed model is still displayed in the app's composer.
+  expect(composerSendModel()).toEqual({ model: null, reasoningEffort: null });
   receive({ state: 'unavailable', models: [], error: 'No account choices' });
   expect(spark.disabled).toBe(true);
   spark.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
@@ -220,6 +222,52 @@ it('sends Automatic at once when no particular model was asked for and no list i
   expect(await ensureComposerModel()).toEqual({ model: null, reasoningEffort: null });
   expect(requestChatModels).not.toHaveBeenCalled();
   expect(dom.window.document.getElementById('composerModelLabel')!.textContent).toBe('Automatic');
+});
+
+it('sends first message after a rebind on the new chat\'s own model instead of requiring an old observation', async () => {
+  dom = new JSDOM(await readFile('src/renderer/index.html', 'utf8'));
+  vi.stubGlobal('window', dom.window); vi.stubGlobal('document', dom.window.document);
+  const models = [{ id: 'gpt-6', label: 'GPT-6', efforts: ['high'] }];
+  const requestChatModels = vi.fn();
+  Object.assign(dom.window, { api: {
+    getChatModels: async () => ({ ok: true, data: { state: 'ready', requestedAt: 1, observedAt: 2, models } }),
+    requestChatModels
+  } });
+  const { initChatModels, applyChatModels, applyComposerSessionModel, composerSendModel, confirmedComposerModel, ensureComposerModel } = await import('../src/renderer/chat-models.js');
+  initChatModels();
+  applyChatModels({ ui: { defaultChatModel: 'gpt-6', defaultChatReasoning: 'high' }, multiAgent: {}, goal: {} } as Config);
+  await Promise.resolve();
+  applyComposerSessionModel('resumed-chat-b', null);
+  // The new chat has no model observation yet; an exact default belongs only to a NEW chat.
+  expect(confirmedComposerModel()).toBeNull();
+  expect(composerSendModel()).toEqual({ model: null, reasoningEffort: null });
+  expect(await ensureComposerModel()).toEqual({ model: null, reasoningEffort: null });
+  expect(requestChatModels).not.toHaveBeenCalled();
+  // An explicit model pick in the existing chat must still be verified on Send.
+  dom.window.document.querySelector<HTMLButtonElement>('[data-model="gpt-6"]')!.click();
+  expect(composerSendModel()).toEqual({ model: 'gpt-6', reasoningEffort: 'high' });
+});
+
+it('refreshes a stale ready catalog before rejecting the exact first-message model', async () => {
+  dom = new JSDOM(await readFile('src/renderer/index.html', 'utf8'));
+  vi.stubGlobal('window', dom.window); vi.stubGlobal('document', dom.window.document);
+  const older = [{ id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', efforts: ['none'] }];
+  const available = [...older, { id: 'gpt-6', label: 'GPT-6', efforts: ['high'] }];
+  const requestChatModels = vi.fn(async () => ({ ok: true, data: {
+    state: 'ready', requestedAt: 3, observedAt: 4, models: available
+  } }));
+  Object.assign(dom.window, { api: {
+    getChatModels: async () => ({ ok: true, data: { state: 'ready', requestedAt: 1, observedAt: 2, models: older } }),
+    requestChatModels
+  } });
+  const { initChatModels, applyChatModels, applyComposerSessionModel, composerSendModel, ensureComposerModel } = await import('../src/renderer/chat-models.js');
+  initChatModels();
+  applyChatModels({ ui: { defaultChatModel: 'gpt-6', defaultChatReasoning: 'high' }, multiAgent: {}, goal: {} } as Config);
+  await Promise.resolve();
+  applyComposerSessionModel(null, null);
+  expect(composerSendModel()).toBeNull();
+  expect(await ensureComposerModel()).toEqual({ model: 'gpt-6', reasoningEffort: 'high' });
+  expect(requestChatModels).toHaveBeenCalledTimes(1);
 });
 
 it('a failed discovery confirms no exact default and settles its wait', async () => {

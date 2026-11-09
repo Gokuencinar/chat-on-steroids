@@ -14,6 +14,15 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.54': {
+    lead: () => t('A smoother first send, more chats working together, and stronger recovery.'),
+    highlights: [
+      { icon: 'i-check-circle', title: () => t('First send fixed'), text: () => t('New and resumed chats wait for their model selection without losing the first message.') },
+      { icon: 'i-agents', title: () => t('Chats working together'), text: () => t('Run more conversations at once with clearer waiting and Stop controls.') },
+      { icon: 'i-palette', title: () => t('Your style in ChatGPT'), text: () => t('Use matching colors in the browser and extension when you choose.') },
+      { icon: 'i-retry', title: () => t('More dependable recovery'), text: () => t('Long chats recover better, and drafts left by a previous attempt are handled safely.') }
+    ]
+  },
   '2.1.53': {
     lead: () => t('Move chats between projects, chats that keep going, and an extension that updates during long runs.'),
     highlights: [

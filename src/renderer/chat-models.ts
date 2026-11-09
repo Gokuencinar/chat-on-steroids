@@ -34,7 +34,11 @@ function exactModelRequested(): boolean {
   return !composerContext || composerContext.scope === null ? !!ordinaryDefaults.model : false;
 }
 function automaticApplies(): boolean {
-  return composerContext?.automatic === true || (!catalog.models.length && !exactModelRequested());
+  // A resumed/existing conversation already owns its model in ChatGPT. Its
+  // recorded observation is presentation, not an instruction to re-select that
+  // model for every message (and may predate a Compact & Resume rebind).
+  if (composerContext?.automatic || (composerContext?.scope !== null && composerContext !== null && !composerContext.edited)) return true;
+  return !catalog.models.length && !exactModelRequested();
 }
 /** The person chose Automatic (from the menu, or instead of an unavailable exact model). */
 function chooseAutomatic(): void {
@@ -388,7 +392,7 @@ function paintComposerChoices(): void {
 /** Admission guard for desktop sends: a stale selection is not permission to use defaults. */
 /** What Send uses: the confirmed pair, or Automatic (see {@link automaticApplies}). */
 export function composerSendModel(): SendModel | null {
-  if (composerContext?.automatic) return { ...AUTOMATIC };
+  if (composerContext?.automatic || (composerContext?.scope !== null && composerContext !== null && !composerContext.edited)) return { ...AUTOMATIC };
   return confirmedComposerModel() ?? (automaticApplies() ? { ...AUTOMATIC } : null);
 }
 
@@ -398,6 +402,24 @@ export function confirmedComposerModel(): { model: string; reasoningEffort: Reas
   const reasoningEffort = $<HTMLSelectElement>('composerReasoning').value;
   const confirmed = composerModels().find(choice => choice.id === model)?.efforts.find(effort => effort === reasoningEffort);
   return confirmed ? { model, reasoningEffort: confirmed } : null;
+}
+
+/**
+ * Retrying an exact failed outbox message is different from sending a new
+ * message in an existing chat. Refresh the account catalog and revalidate the
+ * saved request, not the Automatic model of that chat. An explicit fresh picker
+ * choice may replace the failed request; an implicit default never may.
+ */
+export function confirmedRetryModel(model: string | null | undefined, effort: ReasoningEffort | null | undefined): SendModel | null {
+  if (catalog.state !== 'ready' || catalog.error) return null;
+  if (composerContext?.edited) {
+    const chosen = composerSendModel();
+    return chosen?.model ? chosen : null;
+  }
+  if (!model) return null;
+  const choice = resolveChatModel(catalog.models, model);
+  if (!choice || !choice.efforts.length || (effort && !choice.efforts.includes(effort))) return null;
+  return { model: choice.id, reasoningEffort: effort ?? null };
 }
 
 function paintComposerLabel(): void {
@@ -470,7 +492,13 @@ function discoverModels(): Promise<void> {
 export async function ensureComposerModel(refresh = false): Promise<SendModel | null> {
   // Automatic never waits for the list; only an exact request does.
   if (!refresh && automaticApplies()) return composerSendModel();
-  if (!refresh && catalog.models.length && catalog.state !== 'pending') return confirmedComposerModel();
+  if (!refresh && catalog.models.length && catalog.state !== 'pending') {
+    const confirmed = confirmedComposerModel();
+    if (confirmed) return confirmed;
+    // A catalog restored from an earlier tab may not yet contain the exact
+    // default for this newly opened chat. Refresh once instead of rejecting
+    // its very first message against that stale snapshot.
+  }
   const ready = new Promise<void>(resolve => {
     const finish = () => { clearTimeout(timer); catalogWaiters.delete(check); resolve(); };
     const check = () => { if (catalog.state === 'ready' || catalog.state === 'unavailable') finish(); };

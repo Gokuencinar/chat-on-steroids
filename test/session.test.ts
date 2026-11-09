@@ -3677,6 +3677,25 @@ describe('naming the chats this app opened', () => {
     expect((await getSession(originalSessionId))?.endedAt).not.toBeNull();
   });
 
+  it('drops the old model after Compact & Resume and accepts only the replacement chat\'s observation', async () => {
+    const oldConversation = 'model-before-resume';
+    const newConversation = 'model-after-resume';
+    const summary = await createSession({ conversationId: oldConversation, title: 'Model transition' });
+    await observeSessionModel(summary.id, oldConversation, 'old-model', 100, 'high');
+    expect((await getSession(summary.id))?.selectedModel).toMatchObject({ conversationId: oldConversation, model: 'old-model' });
+    expect(await rebindSession(summary.id, oldConversation, newConversation)).toBe(true);
+    expect((await getSession(summary.id))?.selectedModel).toBeUndefined();
+    // A late receipt from the retired page cannot pick B's model.
+    await observeSessionModel(summary.id, oldConversation, 'old-model', 200, 'high');
+    expect((await getSession(summary.id))?.selectedModel).toBeUndefined();
+    await observeSessionModel(summary.id, newConversation, 'new-model', 300, 'none');
+    await flushSessions();
+    resetSessionStoreForTests();
+    expect((await getSession(summary.id))?.selectedModel).toMatchObject({
+      conversationId: newConversation, model: 'new-model', reasoningEffort: 'none'
+    });
+  });
+
   it('files a retired source chat into its own lineage and refuses its later requests as superseded', async () => {
     const oldConversation = 'conv-worker-before-transfer';
     const newConversation = 'conv-worker-after-transfer';

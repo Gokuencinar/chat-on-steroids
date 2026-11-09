@@ -29,7 +29,7 @@ app.whenReady().then(async () => {
     });
     const state = {config,hasApiKey:false,hasGoalKey:false,resolvedBinary:null,
       status:{state:'disconnected',surfaces:[]},bridge:{running:false,paired:false,present:false},
-      update:{current:params.get('version')||'2.1.53',latest:null,stage:'idle'}};
+      update:{current:params.get('version')||'2.1.54',latest:null,stage:'idle'}};
     const ok=data=>Promise.resolve({ok:true,data});
     window.seenCalls=0; window.openedLinks=[];
     window.api=new Proxy({getState:()=>ok(state),getLog:()=>ok([]),listProjects:()=>ok([]),
@@ -149,6 +149,20 @@ app.whenReady().then(async () => {
     assert.deepEqual(latest.titles,['Move chats between projects','Chats keep going','Big chats stay fast','Message times','Your mouse stays yours']);
     await js(`document.getElementById('whatsNewNotes').click()`);
     assert.deepEqual(await js('window.openedLinks'),['https://github.com/Gokuencinar/chat-on-steroids/releases/tag/v2.1.53']);
+
+    // The personalized 2.1.54 notice describes the first-send fix and merged upstream features.
+    await open('lang=en&seen=2.1.53&version=2.1.54');
+    await until(`document.getElementById('whatsNewDialog').open`);
+    const current=await js(`(() => ({
+      version:document.getElementById('whatsNewVersion').textContent,
+      lead:document.getElementById('whatsNewLead').textContent,
+      titles:[...document.querySelectorAll('#whatsNewList b')].map(node=>node.textContent)
+    }))()`);
+    assert.equal(current.version,'Version 2.1.54');
+    assert.match(current.lead,/^A smoother first send/);
+    assert.deepEqual(current.titles,['First send fixed','Chats working together','Your style in ChatGPT','More dependable recovery']);
+    await js(`document.getElementById('whatsNewNotes').click()`);
+    assert.deepEqual(await js('window.openedLinks'),['https://github.com/Gokuencinar/chat-on-steroids/releases/tag/v2.1.54']);
 
     // Escape dismisses it the same way.
     await open('seen=2.1.40&version=2.1.41');
