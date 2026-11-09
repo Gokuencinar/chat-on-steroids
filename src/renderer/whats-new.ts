@@ -14,6 +14,15 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.55': {
+    lead: () => t('Steps that need you, Telegram notifications, and safer long chats.'),
+    highlights: [
+      { icon: 'i-check-circle', title: () => t('Your answer, your choice'), text: () => t('When an automated step needs your input, it asks and waits.') },
+      { icon: 'i-phone', title: () => t('Telegram notifications'), text: () => t('Receive optional chat notices through Telegram alongside ntfy.') },
+      { icon: 'i-clock', title: () => t('Scheduled chats'), text: () => t('Manage schedules with better controls and clearer status.') },
+      { icon: 'i-search', title: () => t('Reliable search'), text: () => t('Find messages across your full chat history with safer recovery.') }
+    ]
+  },
   '2.1.54': {
     lead: () => t('A smoother first send, more chats working together, and stronger recovery.'),
     highlights: [

@@ -116,7 +116,7 @@ const {
   pickupNow,
   noteRecoverySweepTick,
   unpair,
-  workerBriefForTests, forgetPickupWatchesForTests } = await import('../src/main/bridge.js');
+  workerBriefForTests, forgetPickupWatchesForTests, commandExpiryReasonForTests } = await import('../src/main/bridge.js');
 const { flushDurable, initDurableStore, readDurable, writeDurableNow, writeDurableSoon } = await import('../src/main/durable.js');
 const { setStuckNotifier } = await import('../src/main/stuck-notice.js');
 const {
@@ -19163,6 +19163,47 @@ describe('a chat deleted in ChatGPT', () => {
   });
 });
 
+// #1990: whoever switches a chat's Goal or Loop is told to the listeners, so Telegram's pause marker can end
+// when the person's own control changes the switch.
+describe('a chat that holds a turn', () => {
+  it('holds one only while the live recorder still has that turn, never because of a stored open turn alone (#1990)', async () => {
+    await pair();
+    const { sessionHoldsTurn } = await import('../src/main/bridge.js');
+    const conversationId = randomUUID();
+    await request('POST', '/events', { body: { conversationId, events: [
+      { kind: 'user_message', time: Date.now(), text: 'Work on it', messageId: 'hold-question' },
+      { kind: 'turn_start', time: Date.now(), turnId: 'hold-turn' }
+    ] } });
+    const session = (await findSessionByConversation(conversationId))!;
+    expect(session.activeTurnId).toBe('hold-turn');
+    expect(sessionHoldsTurn(session)).toBe(true);
+    expect(sessionHoldsTurn({ ...session, browserRecoveryDismissedAt: Date.now() })).toBe(false);
+    expect(sessionHoldsTurn({ ...session, activeTurnId: 'another-turn' })).toBe(false);
+    expect(sessionHoldsTurn({ ...session, conversationId: null as never })).toBe(false);
+    // The recorder forgot the turn (an app restart): the stored record still names it, and that is history.
+    resetRecorderForTests();
+    expect(sessionHoldsTurn((await getSession(session.id))!)).toBe(false);
+  });
+});
+
+describe('a chat\'s Goal or Loop switch', () => {
+  it('tells its listeners who switched it on or off, and a failing listener never fails the switch', async () => {
+    const { onSessionAutomationChange, setSessionAutomation } = await import('../src/main/bridge.js');
+    const session = await createSession({ conversationId: randomUUID() });
+    const heard: Array<[string, boolean, string | undefined]> = [];
+    const stop = onSessionAutomationChange((id, on, from) => { heard.push([id, on, from]); });
+    const stopFailing = onSessionAutomationChange(() => { throw new Error('listener bug'); });
+    try {
+      await setSessionAutomation(session.id, 'loop', undefined, 'the app');
+      await setSessionAutomation(session.id, 'off', undefined, 'Telegram');
+      expect(heard).toEqual([[session.id, true, 'the app'], [session.id, false, 'Telegram']]);
+    } finally { stop(); stopFailing(); await setSessionAutomation(session.id, 'off').catch(() => undefined); }
+    await setSessionAutomation(session.id, 'loop');
+    expect(heard).toHaveLength(2);
+    await setSessionAutomation(session.id, 'off');
+  });
+});
+
 /** Worker chats of ended runs, archived in ChatGPT by the extension when the setting is on (#1460). */
 describe('archiving worker chats', () => {
   it('hands the extension one leased chat at a time and takes its result', async () => {
@@ -19187,5 +19228,27 @@ describe('archiving worker chats', () => {
     } finally {
       await config.saveConfig(before);
     }
+  });
+});
+
+// #2103: a Stop no browser ever claimed was logged as "the chat this app opened did not report back in time
+// (no browser opened it)", which says two opposite things. A command with an owner keeps the old wording.
+describe('why a command ran out of time', () => {
+  it('says no page picked up a command that never had an owner, and keeps the old words for one that did', () => {
+    const unowned = commandExpiryReasonForTests({ lastError: null, claimedAt: 1, owner: null, progress: {} });
+    // Nothing recorded how the chat was opened (a Stop opens it through the startup owner without saying so),
+    // so the line must not claim that no browser opened it.
+    expect(unowned).toBe('no page picked this command up before its deadline (nothing recorded how the chat was opened)');
+    expect(unowned).not.toContain('the chat this app opened');
+    expect(unowned).not.toContain('no browser opened it');
+    expect(commandExpiryReasonForTests({ lastError: null, claimedAt: 1, owner: null, progress: { opened: 'browser' } }))
+      .toBe('no page picked this command up before its deadline (the browser opened it, but the page never picked up its task)');
+    expect(commandExpiryReasonForTests({ lastError: null, claimedAt: 1, owner: null, progress: { opened: 'os' } }))
+      .toBe('no page picked this command up before its deadline (it was opened through the operating system, and no page with the extension picked up its task)');
+    expect(commandExpiryReasonForTests({ lastError: null, claimedAt: 1, owner: 'page-1', progress: {} }))
+      .toBe('the chat this app opened did not report back in time (the page picked up its task, then reported nothing more)');
+    expect(commandExpiryReasonForTests({ lastError: 'boom', claimedAt: 1, owner: null, progress: {} })).toBe('boom');
+    expect(commandExpiryReasonForTests({ lastError: null, claimedAt: null, owner: null, progress: {} }))
+      .toBe('the browser did not claim this command before its deadline');
   });
 });

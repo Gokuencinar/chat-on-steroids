@@ -32,6 +32,7 @@ import { initDesktopAskNotice } from './desktop-ask-notice.js';
 import { initPet } from './pet.js';
 import { initPets } from './pets.js';
 import { initSkillsLibrary } from './skills-library.js';
+import { initScheduled } from './scheduled.js';
 import { initWhatsNew } from './whats-new.js';
 import { initTour } from './tour.js';
 import { playSoundCue } from './sound-cues.js';
@@ -71,7 +72,7 @@ import {
 } from '../shared/types.js';
 import type { SwarmState } from '../shared/session.js';
 import { $, ago, disclosureChevron, el, elapsedDurationText, icon, paintWhenShown, run, shortAgo, toast } from './dom.js';
-import { chatApply, chatSettingsPatch, chatVisible, initChat, openChatSearch, openChatView, openFeedback } from './chat.js';
+import { chatApply, chatSettingsPatch, chatVisible, initChat, openChatSearch, openChatView, openFeedback, openScheduledChat } from './chat.js';
 import { publishStopNoticeTexts } from './stop-notices.js';
 import { publishMainTexts } from './main-texts.js';
 import { paintSharedTunnel } from './tunnel-warning.js';
@@ -83,6 +84,16 @@ declare global {
 }
 
 const api = window.api;
+const scheduled = initScheduled({
+  list: () => api.listSchedules(),
+  pause: (sessionId, paused) => api.pauseSchedule(sessionId, paused),
+  runNow: sessionId => api.runScheduleNow(sessionId),
+  delete: sessionId => api.deleteSchedule(sessionId),
+  openChat: sessionId => { showTab('chat'); void openScheduledChat(sessionId); }
+});
+api.onSessionChanged(() => {
+  if (document.querySelector('.panel[data-panel="scheduled"]')?.classList.contains('is-active')) void scheduled.refresh();
+});
 // First: main announces a Keychain read before it starts and may not get through again until it ends.
 initKeychainNotice(api);
 initDesktopAskNotice(api);
@@ -305,6 +316,7 @@ function showTab(name: string): void {
   $('workspaceSettings').hidden = false;
   $('workspaceSettings').classList.toggle('is-sel', settings);
   if (name === 'usage') void refreshUsage();
+  if (name === 'scheduled') void scheduled.refresh();
   if (name === 'settings') void paintRecordingStorageUsage();
   $('tabs').hidden = !settings;
   $('settingsFindBox').hidden = !settings;
@@ -1041,6 +1053,11 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
     }
     if (state && (!requestedSettings || requestedSettings.controlApi?.enabled === patch.controlApi?.enabled)) {
       $<HTMLInputElement>('controlApiEnabled').checked = state.config.controlApi?.enabled === true;
+    }
+    // And for replies from Telegram, which let the phone message a chat: a box shown off while the saved
+    // value is still on would misstate it (CodeRabbit on #1990).
+    if (state && (!requestedSettings || requestedSettings.ui.phonePush?.telegramSteer === patch.ui.phonePush?.telegramSteer)) {
+      $<HTMLInputElement>('telegramSteer').checked = state.config.ui.phonePush?.telegramSteer === true;
     }
     // And for desktop control without a known chat (CodeRabbit on #1938): a box shown off while the
     // saved value is still on would misstate what the desktop tools allow.
@@ -3131,6 +3148,7 @@ for (const id of [
   'phonePushAway',
   'phonePushQuiet',
   'phonePushDetails',
+  'telegramSteer',
   'secretsShield',
   'tunnelKind',
   'tunnelId',

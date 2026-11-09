@@ -49,13 +49,14 @@ import { paintWindowTheme } from './theme.js';
 import { usageOverview } from './session/usage.js';
 import { exportUsageCsv } from './session/usage-export.js';
 import { readProviderUsage } from './provider-usage.js';
-import { inputArgs, listInputs, editQueuedInput, sendQueuedInputNow, reorderQueuedInputs, setInputAutomation, configureInputDelivery, pausedBrowserHelpers, cancelFinishInputs, forgetOwnSent, type InputEntry } from './session/input.js';
+import { inputArgs, deliveryProof, enqueueInput, listInputs, editQueuedInput, sendQueuedInputNow, reorderQueuedInputs, setInputAutomation, configureInputDelivery, pausedBrowserHelpers, cancelFinishInputs, forgetOwnSent, type InputEntry } from './session/input.js';
 import { draftOpeningMessage, onGoalChange, nativeGoalFailure } from './goal.js';
 import { cancelTaskRequest, runTaskRequest } from './task-request.js';
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isValidTopic, normalizeServer, testPhonePush } from './phone-push.js';
+import { connectTelegram, disconnectTelegram, onTelegramChange, telegramView, testTelegram } from './telegram-app.js';
 
 import { DEFAULT_PHONE_PUSH, type PhonePushSettings } from '../shared/phone-push.js';
 import { retryGoalBrowserHelper } from './goal.js';
@@ -109,8 +110,8 @@ import { onBackgroundExecChange, runningExecProcesses, stopExecProcess } from '.
 import { keychainNoticeReady } from './keychain-notice.js';
 import { runDiagnostics } from './diagnostics.js';
 import { collectReportFacts, readRecentLog, renderDiagnosticsReport, saveDiagnosticsReport, systemFacts, memoryFacts } from './diagnostics-report.js';
-import { answerUserRequest, clearProjectNote, listSessions, readTurnTraces } from './session/store.js';
-import { deleteSchedule, listSchedules, saveSchedule, scheduleRepeatSchema, setSchedulePaused } from './scheduled-runs.js';
+import { answerUserRequest, clearProjectNote, getSessionOrNullIfMissing, listSessions, readTurnTraces } from './session/store.js';
+import { deleteSchedule, listScheduleItems, listSchedules, runScheduleNow, safeFailureReason, saveSchedule, scheduleRepeatSchema, setSchedulePaused } from './scheduled-runs.js';
 import { formatLogAsJson, formatLogForClipboard, getLog, logInfo, logWarn, onLog } from './logger.js';
 import { markStartup } from './startup-timing.js';
 import { managedWorktreeCleanupOffers, acknowledgeManagedWorktreeCleanupOffer } from './agents.js';
@@ -208,8 +209,9 @@ import {
 } from './computer/index.js';
 
 /** Why phone settings cannot be saved as they are, or null. Only an enabled form is checked. */
-function phonePushProblem(push: { enabled: boolean; topic: string; server: string }): string | null {
-  if (!push.enabled) return null;
+function phonePushProblem(push: { enabled: boolean; ntfy?: boolean; topic: string; server: string }): string | null {
+  // ntfy's topic and server matter only while ntfy is a destination; Telegram needs neither (#1934).
+  if (!push.enabled || push.ntfy === false) return null;
   if (!isValidTopic(push.topic)) return 'Choose a topic of letters, digits, - and _ (up to 64).';
   if (!normalizeServer(push.server)) return 'Enter the address of an ntfy server, such as https://ntfy.sh.';
   return null;
@@ -314,10 +316,11 @@ const settingsPatch = z.object({
     keepScreenAwake: z.boolean().optional(),
     privacyScreenshots: z.boolean(),
     phonePush: z.object({
-      enabled: z.boolean(), server: z.string().max(2048), topic: z.string().max(64), needsYou: z.boolean(), failures: z.boolean(),
+      enabled: z.boolean(), ntfy: z.boolean().optional(), server: z.string().max(2048), topic: z.string().max(64), needsYou: z.boolean(), failures: z.boolean(),
       finishedAfterMinutes: z.number().int().min(0).max(240).nullable(), onlyWhenAway: z.boolean(),
       quietHours: z.object({ from: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), to: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/) }).strict().nullable(),
-      includeDetails: z.boolean()
+      includeDetails: z.boolean(),
+      telegramSteer: z.boolean().optional()
     }).strict().optional(),
     secretsShield: z.boolean().optional(),
     // Set from the Commit dialog (projectCommit:flow); a settings save carries it through.
@@ -423,14 +426,17 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
   }
   const pick = <T>(live: T, before: T, next: T): T => (Object.is(before, next) ? live : next);
   // Field by field, like the rest of the form: a change elsewhere never undoes one made here.
-  const mergePhonePush = (live: PhonePushSettings | undefined, before: PhonePushSettings | undefined, next: PhonePushSettings | undefined): PhonePushSettings | undefined => {
+  const mergePhonePush = (live: PhonePushSettings | undefined, before: Partial<PhonePushSettings> | undefined, next: (Omit<PhonePushSettings, 'ntfy'> & { ntfy?: boolean }) | undefined): PhonePushSettings | undefined => {
     if (!next) return live;
-    const now = live ?? DEFAULT_PHONE_PUSH, was = before ?? DEFAULT_PHONE_PUSH;
+    const now = { ...DEFAULT_PHONE_PUSH, ...live }, was = { ...DEFAULT_PHONE_PUSH, ...before };
+    // A form or backup from before Telegram has no ntfy switch: it changes nothing about it.
+    const wanted: PhonePushSettings = { ...next, ntfy: next.ntfy ?? was.ntfy, telegramSteer: next.telegramSteer ?? was.telegramSteer };
     const field = <K extends keyof PhonePushSettings>(key: K): PhonePushSettings[K] =>
-      JSON.stringify(was[key]) === JSON.stringify(next[key]) ? now[key] : next[key];
+      JSON.stringify(was[key]) === JSON.stringify(wanted[key]) ? now[key] : wanted[key];
     const merged: PhonePushSettings = {
-      enabled: field('enabled'), server: field('server'), topic: field('topic'), needsYou: field('needsYou'), failures: field('failures'),
-      finishedAfterMinutes: field('finishedAfterMinutes'), onlyWhenAway: field('onlyWhenAway'), quietHours: field('quietHours'), includeDetails: field('includeDetails')
+      enabled: field('enabled'), ntfy: field('ntfy'), server: field('server'), topic: field('topic'), needsYou: field('needsYou'), failures: field('failures'),
+      finishedAfterMinutes: field('finishedAfterMinutes'), onlyWhenAway: field('onlyWhenAway'), quietHours: field('quietHours'), includeDetails: field('includeDetails'),
+      ...(field('telegramSteer') !== undefined ? { telegramSteer: field('telegramSteer') } : {})
     };
     return { ...merged, server: normalizeServer(merged.server) ?? merged.server.trim() };
   };
@@ -557,7 +563,7 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
         base.ui.privacyScreenshots,
         wanted.ui.privacyScreenshots
       ),
-      phonePush: mergePhonePush(current.ui.phonePush, base.ui.phonePush, wanted.ui.phonePush),
+      phonePush: mergePhonePush(current.ui.phonePush, base.ui.phonePush as PhonePushSettings | undefined, wanted.ui.phonePush as PhonePushSettings | undefined),
       // Missing means on, here as in the saved settings.
       secretsShield: pick(current.ui.secretsShield !== false, base.ui.secretsShield !== false, wanted.ui.secretsShield ?? current.ui.secretsShield !== false),
       theme: pick(current.ui.theme, base.ui.theme, wanted.ui.theme)
@@ -704,6 +710,7 @@ async function buildState(): Promise<AppState> {
     hasGoalKey: await hasSecret('openRouterApiKey'),
     hasCustomProviderKey: await hasSecret('customProviderApiKey'),
     hasPhonePushToken: await hasSecret('ntfyToken'),
+    telegram: telegramView(),
     // After the reads above: only a read can find the file unreadable.
     credentialsUnreadable: storedSecretsUnreadable(),
     resolvedBinary: resolvedBinary(config),
@@ -716,13 +723,49 @@ async function buildState(): Promise<AppState> {
   };
 }
 
+const SCHEDULE_SAFE_ERRORS = new Set([
+  'The session exists but its metadata could not be read.',
+  'Could not read scheduled-runs state',
+  'The saved manual run id belongs to a different scheduled message.',
+  'These schedules were saved by a newer version of Chat On Steroids. Update the app to change them.',
+  'This chat is not connected to a ChatGPT conversation yet.',
+  'Write the message to send.',
+  'Choose a schedule that runs at least once an hour apart.',
+  'Choose an end date in the future.',
+  'There are too many scheduled chats. Remove one first.',
+  'This chat is not connected to a ChatGPT conversation yet.',
+  'This chat no longer exists.'
+]);
+
+/** Listed texts that report a damaged or unreadable store, not a mistake the person can fix: the log must carry them too. */
+const SCHEDULE_STORAGE_ERRORS = new Set([
+  'The session exists but its metadata could not be read.',
+  'Could not read scheduled-runs state'
+]);
+
+/** Schedule IPC must not expose native filesystem errors or user-data paths to the renderer. */
+function scheduleIpcError(err: unknown): string {
+  if (err instanceof z.ZodError) return err.issues[0]?.message ?? 'Invalid input';
+  return err instanceof Error && SCHEDULE_SAFE_ERRORS.has(err.message)
+    ? err.message
+    : 'The schedule operation failed. Check the local app logs for details.';
+}
+
 /** Wraps a handler so a thrown error becomes a message the UI can show. */
 function handle<T>(channel: string, fn: (payload: unknown, event: IpcMainInvokeEvent) => Promise<T>): void {
   ipcMain.handle(channel, async (event, payload: unknown) => {
     try {
       return { ok: true as const, data: await fn(payload, event) };
     } catch (err) {
-      const message =
+      // The renderer gets a generic text for schedule failures, so the log says which one failed and a safe code, never
+      // the message or a path (CodeRabbit on #2063). Refusals the person can fix (listed messages, bad input) are not failures.
+      if (channel.startsWith('schedules:') && !(err instanceof z.ZodError)) {
+        if (err instanceof Error && SCHEDULE_STORAGE_ERRORS.has(err.message)) logWarn(`${channel} failed (${err.message})`);
+        else if (!(err instanceof Error && SCHEDULE_SAFE_ERRORS.has(err.message))) logWarn(`${channel} failed (${safeFailureReason(err)})`);
+      }
+      const message = channel.startsWith('schedules:')
+        ? scheduleIpcError(err)
+        :
         err instanceof SandboxError || err instanceof z.ZodError
           ? err instanceof z.ZodError
             ? (err.issues[0]?.message ?? 'Invalid input')
@@ -752,6 +795,9 @@ export async function openSessionChat(id: string): Promise<void> {
   // the conversation in that same preferred browser (never the system default by accident).
   if (!(await revealChatInBrowser(conversationId))) await openInPreferredBrowser(chatUrl(conversationId), { reveal: true });
 }
+
+/** The Telegram bot's change listener of the current registration; a second registration replaces it. */
+let dropTelegramListener: (() => void) | null = null;
 
 /** A message the person wrote: not an automatic Continue, a Goal decision, a finish step or an opening. */
 export function personsMessage(entry: InputEntry): boolean {
@@ -833,6 +879,16 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
 
   // Phone notifications: a test message now, and the optional access token (kept in secure storage).
   handle('phonePush:test', async () => { await testPhonePush(); });
+  // Telegram (#1934): the token goes to secure storage and never comes back to the window.
+  handle('telegram:connect', async payload => {
+    const { token } = z.object({ token: z.string().max(256) }).strict().parse(payload);
+    await connectTelegram(token);
+    return buildState();
+  });
+  handle('telegram:disconnect', async () => { await disconnectTelegram(); return buildState(); });
+  handle('telegram:test', async () => { await testTelegram(); });
+  dropTelegramListener?.();
+  dropTelegramListener = onTelegramChange(() => { void buildState().then(state => push('state:changed', state)).catch(() => undefined); });
   handle('phonePush:token', async payload => {
     const { token } = z.object({ token: z.string().max(512) }).strict().parse(payload);
     const trimmed = token.trim();
@@ -1516,29 +1572,62 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const { sessionId } = z.object({ sessionId: scheduleSession }).strict().parse(payload);
     return (await listSchedules()).find(row => row.sessionId === sessionId) ?? null;
   });
+  handle('schedules:list', async () => listScheduleItems(Date.now(), {
+    session: async id => {
+      const summary = await getSessionOrNullIfMissing(id);
+      return summary ? { id: summary.id, title: summary.title } : null;
+    },
+    inputs: async () => (await listInputs()).map(row => ({
+      id: row.id, state: row.state, deliveredAt: row.deliveredAt, scheduled: row.scheduled,
+      sendAuthorizedAt: row.sendAuthorizedAt, deliveryProof: deliveryProof(row)
+    })),
+    log: logInfo
+  }));
   handle('schedules:save', async payload => {
     const request = z.object({ sessionId: scheduleSession, text: z.string().max(200_000), repeat: z.unknown(), until: z.number().int().nonnegative().nullable(),
       catchUp: z.boolean().optional() }).strict().parse(payload);
     const repeat = scheduleRepeatSchema.parse(request.repeat);
-    if (!(await getSession(request.sessionId))) throw new Error('This chat no longer exists.');
+    const session = await getSessionOrNullIfMissing(request.sessionId);
+    if (!session) throw new Error('This chat no longer exists.');
+    if (!session.conversationId) throw new Error('This chat is not connected to a ChatGPT conversation yet.');
     const saved = await saveSchedule({ sessionId: request.sessionId, text: request.text, repeat, until: request.until, catchUp: request.catchUp === true });
-    logInfo(`scheduled run: schedule saved (${repeat.kind}) for ${request.sessionId}`);
+    logInfo(`scheduled run: schedule saved (${repeat.kind})`);
     push('session:changed');
     return saved;
   });
   handle('schedules:pause', async payload => {
     const { sessionId, paused } = z.object({ sessionId: scheduleSession, paused: z.boolean() }).strict().parse(payload);
     const updated = await setSchedulePaused(sessionId, paused);
-    if (updated) logInfo(`scheduled run: ${paused ? 'paused' : 'resumed'} for ${sessionId}`);
+    if (updated) logInfo(`scheduled run: ${paused ? 'paused' : 'resumed'}`);
     push('session:changed');
     return updated;
   });
   handle('schedules:delete', async payload => {
     const { sessionId } = z.object({ sessionId: scheduleSession }).strict().parse(payload);
     const removed = await deleteSchedule(sessionId);
-    if (removed) logInfo(`scheduled run: schedule removed for ${sessionId}`);
+    if (removed) logInfo('scheduled run: schedule removed');
     push('session:changed');
     return removed;
+  });
+  handle('schedules:runNow', async payload => {
+    const { sessionId } = z.object({ sessionId: scheduleSession }).strict().parse(payload);
+    const session = await getSessionOrNullIfMissing(sessionId);
+    if (session && !session.conversationId) throw new Error('This chat is not connected to a ChatGPT conversation yet.');
+    const changed = () => push('session:changed');
+    const queued = await runScheduleNow(sessionId, Date.now(), {
+      session: async id => {
+        const summary = await getSessionOrNullIfMissing(id);
+        return summary ? { id: summary.id, conversationId: summary.conversationId ?? null, activeTurnId: summary.activeTurnId ?? null } : null;
+      },
+      enqueue: (input, options) => enqueueInput(input, undefined, options),
+      inputs: async () => (await listInputs()).map(row => ({
+        id: row.id, state: row.state, deliveredAt: row.deliveredAt, scheduled: row.scheduled,
+        sendAuthorizedAt: row.sendAuthorizedAt, deliveryProof: deliveryProof(row)
+      })),
+      log: logInfo,
+      changed
+    });
+    return queued;
   });
   // Linking a project to a ChatGPT Project the account already has (#1756).
   handle('projects:chatgpt-choices', async () => chatgptProjectChoices());
@@ -2265,7 +2354,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return runTaskRequest(requestId ?? randomUUID(), JSON.stringify(['plan', text, backend]), signal => draftTaskPlan(text, backend, publish, signal), publish);
   });
   handle('sessions:send', async (payload) => {
-    const input = inputArgs.parse(payload);
+    // Where a message came from is main's to say: the window never marks one as from Telegram.
+    const { via: _via, ...input } = inputArgs.parse(payload);
     await validateInputImages(input.images ?? []);
     return sendDesktopInput(input);
   });
