@@ -72,6 +72,8 @@ describe('portable browser-backed feature parity', () => {
       'save_image',
       'exec_command',
       'write_stdin',
+      'ask_user_to_run',
+      'user_request_status',
       'ecc_memory',
       'ecc_security_audit',
       'ecc_learning',

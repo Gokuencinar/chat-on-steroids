@@ -8,6 +8,8 @@
 - Add user-request steps, Telegram notifications, limits for concurrently
   working chats, improved schedules, fuller history search, native recovery,
   browser/extension reliability, more precise Skills routing and safer bookmarks.
+- Declare the official `ask_user_to_run` and `user_request_status` tools in the
+  Core catalogue so plugin refresh and tool discovery recognise the new steps.
 - Update the pinned OpenAI tunnel client from v0.0.19 to v0.0.20 with its
   verified published checksums; do not touch any running tunnel.
 - Keep first-send model verification, exact retry safety, 9 custom themes,
