@@ -13678,10 +13678,15 @@
    * and abandon the retry if the tab/chat/turn changes in the meantime.
    */
   async function confirmInputModel(model, reasoningEffort, onTarget) {
+    const started = Date.now();
     for (const delay of [0, 300, 700]) {
       if (delay) await sleep(delay);
       if (!onTarget()) return false;
       if (await CLF_DOM.selectModelSettings(model, reasoningEffort, onTarget)) return onTarget();
+      // Retry only if ChatGPT's picker is still hydrating. A provider access limit
+      // cannot be fixed by reopening it; preserve that exact notice for the caller
+      // instead of repeatedly interacting with a blocked page.
+      if (CLF_DOM.errors().some(error => error.blocking === true) || CLF_DOM.accessNoticeSince?.(started)) return false;
     }
     return false;
   }
