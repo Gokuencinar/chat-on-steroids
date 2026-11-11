@@ -9,6 +9,10 @@
   actionable queued-message error naming the protocol mismatch and how to
   reload the extension. Never navigate or activate the person's existing
   browser to work around an uncertain MV3 socket.
+- Do not trust an authenticated wake WebSocket as protocol compatibility:
+  a protocol-14 worker can keep that socket alive while protocol-15 delivery
+  rejects its HTTP claims. Scope observations to the selected browser family;
+  direct Firefox users to its signed add-on update controls.
 - Increase the isolated-world recorder version to 23 together with its
   maintenance expectation, so updating the extension repairs old recorder 22
   scripts left in already-open ChatGPT tabs instead of accepting them as current.

@@ -978,7 +978,9 @@ let versionWarned = false;
  * reread a 2.1.57 manifest from disk. A matching version/build is not proof of
  * a compatible running worker. Retain the live protocol observation per browser
  * so an authored send can explain the blocked queue instead of saying nothing. */
-const extensionProtocols = new Map<string, { protocol: number; at: number }>();
+const extensionProtocols = new Map<string, {
+  protocol: number; at: number; host: 'cos' | 'browser'; engine: 'gecko' | 'chromium';
+}>();
 const EXTENSION_PROTOCOL_OBSERVATION_MS = 30 * 60_000;
 /** The send-check hold (by attempt) each held message's claim was last logged for. */
 const heldClaimsLogged = new Map<string, number>();
@@ -1335,16 +1337,22 @@ export function browserPresent(): boolean {
 /** Recent HTTP presence cannot prove that an explicit desktop send can wake Chrome now. */
 export function browserWakeConnected(): boolean { return browserWake?.connected() === true; }
 /** Only an observed, still-recent protocol mismatch can diagnose a stale worker.
- * A suspended MV3 socket or a running Chrome process alone is not evidence. */
+ * A healthy wake WebSocket does not prove compatibility: the protocol-14
+ * service worker can authenticate a wake socket and still be rejected by
+ * every protocol-15 delivery endpoint. Prefer the newest observation for
+ * the selected browser family, so an older incompatible peer cannot veto
+ * an already-observed compatible reload. */
 export function incompatibleExtensionProtocol(now = Date.now()): number | null {
-  if (browserWakeConnected()) return null;
+  const selected = getConfig().ui.chatBrowser ?? 'chrome';
+  const host = selected === 'cos' ? 'cos' : 'browser';
+  const engine = selected === 'firefox' ? 'gecko' : 'chromium';
   let recent: { protocol: number; at: number } | null = null;
   for (const observation of extensionProtocols.values()) {
-    if (now - observation.at > EXTENSION_PROTOCOL_OBSERVATION_MS ||
-        observation.protocol === BRIDGE_PROTOCOL) continue;
+    if (observation.host !== host || observation.engine !== engine ||
+        observation.at > now || now - observation.at > EXTENSION_PROTOCOL_OBSERVATION_MS) continue;
     if (!recent || observation.at > recent.at) recent = observation;
   }
-  return recent?.protocol ?? null;
+  return recent && recent.protocol !== BRIDGE_PROTOCOL ? recent.protocol : null;
 }
 
 /**
@@ -1601,9 +1609,11 @@ function noteExtensionVersion(req: http.IncomingMessage): void {
   const protocol = extensionProtocol(req);
   const stamp = extensionBuildOf(req);
   if (protocol !== null) {
-    const browser = browserOf(req) ?? (req.headers['x-extension-host'] === 'cos' ? 'cos' : 'unknown');
-    extensionProtocols.delete(browser);
-    extensionProtocols.set(browser, { protocol, at: Date.now() });
+    const host = req.headers['x-extension-host'] === 'cos' ? 'cos' : 'browser';
+    const engine = geckoExtension(req) ? 'gecko' : 'chromium';
+    const key = `${host}:${engine}:${browserOf(req) ?? 'unknown'}`;
+    extensionProtocols.delete(key);
+    extensionProtocols.set(key, { protocol, at: Date.now(), host, engine });
     if (extensionProtocols.size > 16) extensionProtocols.delete(extensionProtocols.keys().next().value!);
   }
   if (stamp) {

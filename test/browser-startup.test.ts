@@ -23,6 +23,28 @@ it('explains a stale protocol-14 worker even when the 2.1.57 manifest reports th
   expect(open).not.toHaveBeenCalled();
 });
 
+it('does not trust an authenticated wake socket when the running worker still speaks protocol 14', async () => {
+  browser.connected = true;
+  browser.present = true;
+  browser.incompatible = 14;
+  running.mockResolvedValue(true);
+  await expect(wakeBrowserUrl('https://chatgpt.com/?cos-input=held')).rejects
+    .toThrow(/protocol 14.*requires 15.*chrome:\/\/extensions/i);
+  expect(open).not.toHaveBeenCalled();
+  expect(running).not.toHaveBeenCalled(); // An observed incompatible peer needs no OS probe.
+  browser.incompatible = null;
+  await expect(wakeBrowserUrl('https://chatgpt.com/?cos-input=held', true)).resolves.toBeUndefined();
+});
+
+it('points Firefox to its own signed add-on updater instead of Chromium extension settings', async () => {
+  config.ui.chatBrowser = 'firefox';
+  browser.connected = true;
+  browser.incompatible = 14;
+  await expect(wakeBrowserUrl('https://chatgpt.com/?cos-input=held')).rejects
+    .toThrow(/protocol 14.*requires 15.*about:addons/i);
+  expect(open).not.toHaveBeenCalled();
+});
+
 it('starts the newly selected family without reusing the old attempt or overriding a connected companion', async () => {
   await wakeBrowserUrl('https://chatgpt.com/?cos-model-catalog=old');
   config.ui.chatBrowser = 'edge';
