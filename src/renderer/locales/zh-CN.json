@@ -4129,5 +4129,12 @@
   "Compact & Resume holds up": "压缩并继续更稳定",
   "A page reload in a Project no longer makes it fail every time.": "在项目中重新加载页面不再每次都失败。",
   "Skills only when wanted": "技能仅在需要时使用",
-  "A Skill is not chosen when you say not to use it.": "你说不要使用时，不会选中该技能。"
+  "A Skill is not chosen when you say not to use it.": "你说不要使用时，不会选中该技能。",
+  "Reliable model selection, literal Markdown, and safer projects.": "模型选择更可靠，Markdown 示例保持原样，项目更安全。",
+  "Models stay on track": "保留所选模型",
+  "Resumed chats retain your requested model, with clearer reasons when the picker fails.": "恢复的聊天保留指定模型，并更清楚地说明选择失败的原因。",
+  "Code stays code": "代码仍是代码",
+  "Markdown examples keep fenced code and chart widgets literal, even inside lists and tables.": "Markdown 中的代码和图表示例即使位于列表或表格中也保持为文本。",
+  "Projects and checks stay safe": "项目与测试更安全",
+  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "项目目录无法读取时仍保留标识，界面测试失败后会清理进程。"
 }

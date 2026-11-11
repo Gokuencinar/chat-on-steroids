@@ -4129,5 +4129,12 @@
   "Compact & Resume holds up": "압축 후 계속이 안정적",
   "A page reload in a Project no longer makes it fail every time.": "프로젝트에서 페이지를 새로 고쳐도 매번 실패하지 않습니다.",
   "Skills only when wanted": "원할 때만 Skill",
-  "A Skill is not chosen when you say not to use it.": "사용하지 말라고 하면 Skill이 선택되지 않습니다."
+  "A Skill is not chosen when you say not to use it.": "사용하지 말라고 하면 Skill이 선택되지 않습니다.",
+  "Reliable model selection, literal Markdown, and safer projects.": "모델 선택 안정성, Markdown 코드 표시, 프로젝트 보호를 개선했습니다.",
+  "Models stay on track": "선택한 모델 유지",
+  "Resumed chats retain your requested model, with clearer reasons when the picker fails.": "재개한 채팅에서 요청한 모델을 유지하고 선택 실패 원인을 더 명확히 알려 줍니다.",
+  "Code stays code": "코드는 코드 그대로",
+  "Markdown examples keep fenced code and chart widgets literal, even inside lists and tables.": "목록과 표 안에서도 Markdown 코드와 차트 예제를 실제 위젯이 아닌 텍스트로 유지합니다.",
+  "Projects and checks stay safe": "프로젝트와 테스트 보호",
+  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "프로젝트 목록을 읽지 못해도 ID를 보존하고 UI 테스트 실패 후 프로세스를 정리합니다."
 }

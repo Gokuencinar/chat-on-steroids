@@ -4129,5 +4129,12 @@
   "Compact & Resume holds up": "Nén & Tiếp tục ổn định hơn",
   "A page reload in a Project no longer makes it fail every time.": "Tải lại trang trong một dự án không còn khiến nó thất bại mỗi lần.",
   "Skills only when wanted": "Skill chỉ khi cần",
-  "A Skill is not chosen when you say not to use it.": "Skill không được chọn khi bạn nói không dùng nó."
+  "A Skill is not chosen when you say not to use it.": "Skill không được chọn khi bạn nói không dùng nó.",
+  "Reliable model selection, literal Markdown, and safer projects.": "Chọn mô hình ổn định hơn, giữ nguyên Markdown và bảo vệ dự án tốt hơn.",
+  "Models stay on track": "Giữ đúng mô hình đã chọn",
+  "Resumed chats retain your requested model, with clearer reasons when the picker fails.": "Cuộc trò chuyện tiếp tục giữ mô hình yêu cầu và giải thích rõ hơn khi chọn mô hình thất bại.",
+  "Code stays code": "Mã vẫn là mã",
+  "Markdown examples keep fenced code and chart widgets literal, even inside lists and tables.": "Ví dụ Markdown giữ nguyên khối mã và biểu đồ dưới dạng văn bản, kể cả trong danh sách và bảng.",
+  "Projects and checks stay safe": "Bảo vệ dự án và kiểm thử",
+  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "Không mất mã định danh dự án khi không đọc được danh mục; kiểm thử giao diện dọn tiến trình sau lỗi."
 }

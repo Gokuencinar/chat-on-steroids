@@ -14,6 +14,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.57': {
+    lead: () => t('Reliable model selection, literal Markdown, and safer projects.'),
+    highlights: [
+      { icon: 'i-retry', title: () => t('Models stay on track'), text: () => t('Resumed chats retain your requested model, with clearer reasons when the picker fails.') },
+      { icon: 'i-file-text', title: () => t('Code stays code'), text: () => t('Markdown examples keep fenced code and chart widgets literal, even inside lists and tables.') },
+      { icon: 'i-lock', title: () => t('Projects and checks stay safe'), text: () => t('Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.') }
+    ]
+  },
   '2.1.56': {
     lead: () => t('Sharper themes, safer recovery, and the newest official Chat On Steroids updates.'),
     highlights: [

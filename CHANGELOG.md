@@ -1,5 +1,26 @@
 # Changelog
 
+## [2.1.57] — Nine reviewed open PRs and stronger local regressions
+
+- Locally integrate nine upstream PRs that were open, non-draft and mergeable
+  without conflicts on 11 November 2026: #2152, #2143, #2150, #2139,
+  #2146, #2134, #2147, #2141 and #2140. These are local integrations,
+  **not** official upstream merges. Exclude draft and unstable PRs.
+- Keep Markdown code examples and chart widgets literal within fences, lists
+  and drawn tables. Preserve chosen resume/worker models and improve failure
+  diagnostics and Skills routing.
+- Harden isolated desktop UI checks, project identity recovery and the
+  selection of a verified Plugins app identity.
+- Fix an additional local regression: a provider access-limit dialog stops
+  model-picker retries immediately rather than opening the blocked picker
+  repeatedly. Keep previous first-send safeguards.
+- Preserve all nine appearances, ECC v2.2.3 and its 25 approved Skills and
+  eight workflows, `/ecc-all`, 128-Skill limit, dictation, compact paste,
+  fork branding and user data. Ship 12 translated What's New catalogs.
+- Prepare a checksum-pinned local Windows x64 2.1.57 installer. The prior
+  verified 2.1.56 installer remains available separately. No installation,
+  push or publication is part of this integration.
+
 ## [2.1.56] — Official v2.1.52, 11 November fixes, and nine-theme legibility
 
 - Integrate official upstream stable v2.1.52 and all further merged commits

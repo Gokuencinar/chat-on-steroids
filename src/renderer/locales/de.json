@@ -4213,5 +4213,12 @@
   "Compact & Resume holds up": "Komprimieren & Fortsetzen hält durch",
   "A page reload in a Project no longer makes it fail every time.": "Ein Neuladen der Seite in einem Projekt lässt es nicht mehr jedes Mal scheitern.",
   "Skills only when wanted": "Skills nur, wenn gewünscht",
-  "A Skill is not chosen when you say not to use it.": "Ein Skill wird nicht gewählt, wenn du sagst, dass er nicht genutzt werden soll."
+  "A Skill is not chosen when you say not to use it.": "Ein Skill wird nicht gewählt, wenn du sagst, dass er nicht genutzt werden soll.",
+  "Reliable model selection, literal Markdown, and safer projects.": "Zuverlässigere Modellauswahl, wörtliches Markdown und sicherere Projekte.",
+  "Models stay on track": "Modelle bleiben wie gewählt",
+  "Resumed chats retain your requested model, with clearer reasons when the picker fails.": "Fortgesetzte Chats behalten das gewünschte Modell; Fehler im Modellmenü werden genauer erklärt.",
+  "Code stays code": "Code bleibt Code",
+  "Markdown examples keep fenced code and chart widgets literal, even inside lists and tables.": "Markdown-Beispiele behalten Codeblöcke und Diagramm-Widgets als Text, auch in Listen und Tabellen.",
+  "Projects and checks stay safe": "Projekte und Tests bleiben sicher",
+  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "Nicht lesbare Projektkataloge verlieren keine Identitäten; UI-Tests räumen nach Fehlern auf."
 }
