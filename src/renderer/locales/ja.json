@@ -4143,5 +4143,10 @@
   "Fresh recorder after updates": "更新後は新しいページ記録機能を使用",
   "Already-open ChatGPT tabs replace the older page helper when the extension updates.": "拡張機能の更新時に、開いているChatGPTタブの古い補助機能を置き換えます。",
   "Your setup stays intact": "設定はそのまま",
-  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "テーマ、ECC Skills、音声入力、既存の会話は保持されます。"
+  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "テーマ、ECC Skills、音声入力、既存の会話は保持されます。",
+  "Queued messages can locate their chat again.": "送信待ちメッセージが元のチャットを再確認できます。",
+  "Safe chat recovery": "安全なチャットの復旧",
+  "A message held by an old failed response can reopen its exact chat to verify the native state.": "以前の応答エラーで止まったメッセージは、元のチャットを開いて実際の状態を確認できます。",
+  "No duplicate sends": "重複送信を防止",
+  "The original message remains unsent until ChatGPT confirms the previous response has ended.": "ChatGPT が前の応答の終了を確認するまで、元のメッセージは送信されません。"
 }

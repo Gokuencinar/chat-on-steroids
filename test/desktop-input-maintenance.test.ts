@@ -1644,6 +1644,45 @@ describe('one browser maintenance flight per desktop outbox publication', () => 
       .toEqual([[7, { type: 'clf-desktop-input', id: firstId, conversationId: secondId }]]);
     expect((h.localSaved.inputOpenings as any)[firstId]).toEqual({ tab: 7, stage: 'ready', conversationId: secondId });
   });
+  it('opens one exact chat for a stale-turn page-only probe without handing its queued message to Send', async () => {
+    const probe = { id: firstId, conversationId: secondId, probeOnly: true };
+    const h = await worker([probe]);
+    await h.maintain();
+    expect(h.create).toHaveBeenCalledTimes(1);
+    expect(h.tabs).toHaveLength(1);
+    expect(h.tabs[0]?.pendingUrl).toBe(`https://chatgpt.com/c/${secondId}`);
+    expect(h.sendMessage.mock.calls.filter(([, message]) => message.type === 'clf-desktop-input')).toHaveLength(0);
+    // A second maintenance pass cannot spend a second opening for this UUID.
+    await h.maintain();
+    expect(h.create).toHaveBeenCalledTimes(1);
+    expect(h.sendMessage.mock.calls.filter(([, message]) => message.type === 'clf-desktop-input')).toHaveLength(0);
+    // A page that is actually available can report its own native terminal.
+    // Until then the probe never inserts text into an existing chat.
+    h.tabs[0]!.url = `https://chatgpt.com/c/${secondId}`;
+    delete h.tabs[0]!.pendingUrl;
+    await h.maintain();
+    expect(h.sendMessage.mock.calls.filter(([, message]) => message.type === 'clf-desktop-input')).toHaveLength(0);
+    expect(h.create).toHaveBeenCalledTimes(1);
+  });
+  it('reuses the probed tab when the app later provides a normal send offer after native completion', async () => {
+    const probe = { id: firstId, conversationId: secondId, probeOnly: true };
+    const h = await worker([probe]);
+    await h.maintain();
+    expect(h.create).toHaveBeenCalledTimes(1);
+    h.tabs[0]!.url = `https://chatgpt.com/c/${secondId}`;
+    delete h.tabs[0]!.pendingUrl;
+    // The app has separately observed native completion; only now does it
+    // advertise a normal offer, with the identical outbox id.
+    h.fetch.mockImplementation(async request => ({ ok: true, status: 200, json: async () =>
+      new URL(request).pathname === '/hello'
+        ? { app: 'chat-on-steroids', bridge: BRIDGE_PROTOCOL, compatible: true, paired: true }
+        : { ok: true, inputs: [{ id: firstId, conversationId: secondId }],
+          inputOpeningIds: [firstId], repairs: [] } }));
+    await h.maintain();
+    expect(h.create).toHaveBeenCalledTimes(1);
+    expect(h.sendMessage.mock.calls.filter(([, message]) => message.type === 'clf-desktop-input'))
+      .toEqual([[h.tabs[0]!.id, { type: 'clf-desktop-input', id: firstId, conversationId: secondId }]]);
+  });
   it('opens one clean chat on the first offer when the existing surface is unavailable', async () => {
     const h = await worker([{ id: firstId, conversationId: null }]);
     const url = 'https://chatgpt.com/#settings';

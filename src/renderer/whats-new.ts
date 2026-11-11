@@ -14,6 +14,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.59': {
+    lead: () => t('Queued messages can locate their chat again.'),
+    highlights: [
+      { icon: 'i-retry', title: () => t('Safe chat recovery'), text: () => t('A message held by an old failed response can reopen its exact chat to verify the native state.') },
+      { icon: 'i-lock', title: () => t('No duplicate sends'), text: () => t('The original message remains unsent until ChatGPT confirms the previous response has ended.') },
+      { icon: 'i-check-circle', title: () => t('Your setup stays intact'), text: () => t('Themes, ECC Skills, dictation, and your existing conversations are preserved.') }
+    ]
+  },
   '2.1.58': {
     lead: () => t('Extension repairs and reliable sends.'),
     highlights: [

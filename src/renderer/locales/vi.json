@@ -4143,5 +4143,10 @@
   "Fresh recorder after updates": "Bộ ghi trang mới sau cập nhật",
   "Already-open ChatGPT tabs replace the older page helper when the extension updates.": "Các thẻ ChatGPT đang mở thay thế bộ trợ giúp trang cũ khi cập nhật tiện ích.",
   "Your setup stays intact": "Thiết lập của bạn được giữ nguyên",
-  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "Giao diện, ECC Skills, nhập giọng nói và các cuộc trò chuyện hiện có được bảo toàn."
+  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "Giao diện, ECC Skills, nhập giọng nói và các cuộc trò chuyện hiện có được bảo toàn.",
+  "Queued messages can locate their chat again.": "Tin nhắn đang chờ có thể tìm lại cuộc trò chuyện.",
+  "Safe chat recovery": "Khôi phục cuộc trò chuyện an toàn",
+  "A message held by an old failed response can reopen its exact chat to verify the native state.": "Tin nhắn bị giữ bởi câu trả lời cũ bị lỗi có thể mở lại đúng cuộc trò chuyện để kiểm tra trạng thái thực tế.",
+  "No duplicate sends": "Không gửi trùng",
+  "The original message remains unsent until ChatGPT confirms the previous response has ended.": "Tin nhắn gốc không được gửi cho đến khi ChatGPT xác nhận câu trả lời trước đã kết thúc."
 }

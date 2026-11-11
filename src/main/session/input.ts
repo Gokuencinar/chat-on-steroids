@@ -2111,9 +2111,43 @@ async function completedStageBoundary(entry: InputEntry, current: InputEntry[]):
       row.dueAt <= Date.now() && ['queued', 'browser', 'tool'].includes(row.state))) return null;
   return turnId;
 }
-export function pendingBrowserInputs(): Promise<Array<{ id: string; conversationId: string | null; recovery?: { questionId: string; stop: boolean }; silenceTurnId?: string; directTurn?: InputEntry['directTurn']; supersededConversationId?: string; lifetime?: 'temporary-planner'; project?: string; branch?: { conversationId: string; messageId: string }; edit?: { messageId: string } }>> {
+/**
+ * A user's new message may be trapped behind an old native turn that ended in
+ * a recorded ChatGPT error without sending its matching turn_end. Ordinary
+ * delivery correctly refuses that turn. A PAGE-ONLY probe allows Chrome to
+ * reopen the exact chat and its recorder to establish the true native state;
+ * no message body, claim or Send authority accompanies this probe.
+ */
+async function staleTurnPageProbe(entry: InputEntry, rows: InputEntry[]): Promise<string | null> {
+  if (entry.state !== 'queued' || !manualInput(entry) || entry.mode !== 'auto' || entry.scheduled ||
+      entry.opening || entry.directTurn || entry.recovery || entry.finishOwner ||
+      (entry.purpose && entry.purpose !== 'user') ||
+      entry.offeredAt !== undefined || entry.sendAuthorizedAt !== undefined || entry.owner !== null ||
+      entry.delivery === 'tool' || entry.attachmentDelivery === 'tool' || entry.transportIntent === 'tool' ||
+      !entry.sessionId || !entry.queuedTurn || entry.dueAt > Date.now()) return null;
+  // Only the oldest typed queue head gets one browser election: a later
+  // question cannot open a second copy of the same chat while this one waits.
+  const head = ordered(rows).find(row => row.sessionId === entry.sessionId && row.state === 'queued' &&
+    !row.scheduled && manualInput(row) && row.dueAt <= Date.now());
+  if (head !== entry) return null;
+  const session = await getSession(entry.sessionId);
+  if (!session?.conversationId || session.activeTurnId !== entry.queuedTurn.turnId ||
+      session.conversationId !== entry.queuedTurn.conversationId || isChatBlocked(session.conversationId) ||
+      (session.browserRecoveryDismissedAt !== undefined && session.browserRecoveryDismissedAt >= entry.createdAt)) return null;
+  const activity = deliveryHooks?.activity?.(session);
+  // No activity observer is not evidence of inactivity. A live local call or
+  // even possible current page work keeps the exact existing turn fenced.
+  if (!activity || activity.possible || activity.exact || inFlightToolCalls(session.conversationId) > 0) return null;
+  const [last] = await readRecentEvents(entry.sessionId, 1, { kinds: ['turn_start', 'turn_end', 'chat_error'] });
+  if (!last || last.kind !== 'chat_error' || last.blocking === true ||
+      !Number.isFinite(last.time) || last.time >= entry.createdAt || Date.now() - last.time < 5 * 60_000 ||
+      (session.lastToolCallAt ?? 0) > last.time) return null;
+  return session.conversationId;
+}
+
+export function pendingBrowserInputs(): Promise<Array<{ id: string; conversationId: string | null; probeOnly?: true; recovery?: { questionId: string; stop: boolean }; silenceTurnId?: string; directTurn?: InputEntry['directTurn']; supersededConversationId?: string; lifetime?: 'temporary-planner'; project?: string; branch?: { conversationId: string; messageId: string }; edit?: { messageId: string } }>> {
   return serial(async () => {
-    const result: Array<{ id: string; conversationId: string | null; recovery?: { questionId: string; stop: boolean }; silenceTurnId?: string; directTurn?: InputEntry['directTurn']; supersededConversationId?: string; lifetime?: 'temporary-planner'; project?: string; branch?: { conversationId: string; messageId: string }; edit?: { messageId: string } }> = [];
+    const result: Array<{ id: string; conversationId: string | null; probeOnly?: true; recovery?: { questionId: string; stop: boolean }; silenceTurnId?: string; directTurn?: InputEntry['directTurn']; supersededConversationId?: string; lifetime?: 'temporary-planner'; project?: string; branch?: { conversationId: string; messageId: string }; edit?: { messageId: string } }> = [];
     const current = await load();
     const slotHeld = new Map<string, NonNullable<InputEntry['slotHold']>>();
     const scheduledPickupStarts = new Map<string, number>();
@@ -2126,7 +2160,12 @@ export function pendingBrowserInputs(): Promise<Array<{ id: string; conversation
       if (!preparable(entry) || entry.dueAt > Date.now() || heldBySendCheck(entry)) { pauseScheduledPickup(); continue; }
       if (entry.scheduled && entry.sessionId && hasPendingUserInput(current, entry.sessionId)) { pauseScheduledPickup(); continue; }
       if (queuedFollowup(entry) && !(entry.state === 'browser' && entry.completedTurnId) && !(await completedStageBoundary(entry, current))) { pauseScheduledPickup(); continue; }
-      if (!(await browserInputAllowed(entry))) { pauseScheduledPickup(); continue; }
+      if (!(await browserInputAllowed(entry))) {
+        const probe = await staleTurnPageProbe(entry, current);
+        if (probe) result.push({ id: entry.id, conversationId: probe, probeOnly: true });
+        pauseScheduledPickup();
+        continue;
+      }
       try {
         const conversationId = await target(entry);
         // A worker chat this app archived in ChatGPT has no message box until it is restored (#1701).

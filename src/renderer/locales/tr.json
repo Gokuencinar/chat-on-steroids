@@ -4227,5 +4227,10 @@
   "Fresh recorder after updates": "Güncelleme sonrası yeni sayfa kaydedici",
   "Already-open ChatGPT tabs replace the older page helper when the extension updates.": "Açık ChatGPT sekmeleri uzantı güncellendiğinde eski sayfa yardımcısını yeniliyor.",
   "Your setup stays intact": "Ayarlarınız korunur",
-  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "Temalar, ECC Skills, dikte ve mevcut konuşmalarınız korunur."
+  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "Temalar, ECC Skills, dikte ve mevcut konuşmalarınız korunur.",
+  "Queued messages can locate their chat again.": "Bekleyen mesajlar kendi sohbetini yeniden bulabilir.",
+  "Safe chat recovery": "Güvenli sohbet kurtarma",
+  "A message held by an old failed response can reopen its exact chat to verify the native state.": "Eski bir yanıt hatası nedeniyle bekleyen mesaj, gerçek durumu doğrulamak için aynı sohbeti yeniden açabilir.",
+  "No duplicate sends": "Yinelenen gönderim yok",
+  "The original message remains unsent until ChatGPT confirms the previous response has ended.": "ChatGPT önceki yanıtın bittiğini doğrulayana kadar özgün mesaj gönderilmez."
 }

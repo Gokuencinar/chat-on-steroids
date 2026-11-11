@@ -4395,5 +4395,10 @@
   "Fresh recorder after updates": "Обновление записи страницы",
   "Already-open ChatGPT tabs replace the older page helper when the extension updates.": "Открытые вкладки ChatGPT заменяют устаревший модуль после обновления расширения.",
   "Your setup stays intact": "Ваши настройки сохранены",
-  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "Темы, ECC Skills, диктовка и существующие беседы остаются на месте."
+  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "Темы, ECC Skills, диктовка и существующие беседы остаются на месте.",
+  "Queued messages can locate their chat again.": "Ожидающие сообщения снова находят свой чат.",
+  "Safe chat recovery": "Безопасное восстановление чата",
+  "A message held by an old failed response can reopen its exact chat to verify the native state.": "Сообщение после старой ошибки ответа может открыть свой исходный чат для проверки фактического состояния.",
+  "No duplicate sends": "Без повторной отправки",
+  "The original message remains unsent until ChatGPT confirms the previous response has ended.": "Исходное сообщение не отправляется, пока ChatGPT не подтвердит завершение предыдущего ответа."
 }

@@ -4143,5 +4143,10 @@
   "Fresh recorder after updates": "업데이트 후 새 페이지 기록기",
   "Already-open ChatGPT tabs replace the older page helper when the extension updates.": "확장 프로그램 업데이트 시 열려 있는 ChatGPT 탭의 이전 페이지 도우미를 교체합니다.",
   "Your setup stays intact": "기존 설정 유지",
-  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "테마, ECC Skills, 음성 입력 및 기존 대화가 보존됩니다."
+  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "테마, ECC Skills, 음성 입력 및 기존 대화가 보존됩니다.",
+  "Queued messages can locate their chat again.": "대기 중인 메시지가 원래 채팅을 다시 찾습니다.",
+  "Safe chat recovery": "안전한 채팅 복구",
+  "A message held by an old failed response can reopen its exact chat to verify the native state.": "이전 응답 오류로 막힌 메시지는 정확한 채팅을 다시 열어 실제 상태를 확인할 수 있습니다.",
+  "No duplicate sends": "중복 전송 방지",
+  "The original message remains unsent until ChatGPT confirms the previous response has ended.": "ChatGPT가 이전 응답의 종료를 확인할 때까지 원본 메시지를 보내지 않습니다."
 }

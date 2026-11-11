@@ -94,6 +94,48 @@ afterEach(async () => {
 });
 
 describe('durable user input ownership', () => {
+  it('opens a page-only recovery probe for a user message trapped behind an old errored turn, never grants Send', async () => {
+    now = 4 * 60 * 60_000;
+    binding.activeTurnId = 'old-turn-that-never-ended';
+    binding.end = { kind: 'chat_error', time: now - 2 * 60 * 60_000, turnId: '' } as typeof binding.end;
+    configureInputDelivery({ applyAutomation: automate, changed, recoveryAllowed: () => true,
+      activity: () => ({ possible: false, exact: false }) });
+    const row = await enqueueInput(input());
+    expect(row).toMatchObject({ state: 'queued', owner: null });
+    expect(await pendingBrowserInputs()).toEqual([{
+      id: row.id, conversationId: binding.conversationId, probeOnly: true
+    }]);
+    expect(await claimBrowserInput(row.id, 'document-id', binding.conversationId)).toBeNull();
+    const kept = (await listInputs()).find(candidate => candidate.id === row.id);
+    expect(kept).toMatchObject({ state: 'queued', owner: null });
+    expect(kept?.offeredAt).toBeUndefined();
+    expect(kept?.sendAuthorizedAt).toBeUndefined();
+    // Native content (not this probe) later records the exact old turn's end.
+    // The same authored UUID becomes ordinarily offerable and claimable.
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'stalled',
+      turnId: 'old-turn-that-never-ended', time: now - 100, seq: 8 };
+    expect(await pendingBrowserInputs()).toEqual([{ id: row.id, conversationId: binding.conversationId }]);
+    const claimed = await claimBrowserInput(row.id, 'document-id', binding.conversationId);
+    expect(claimed).toMatchObject({ id: row.id, state: 'browser', owner: 'document-id' });
+    expect(await claimBrowserInput(row.id, 'another-document', binding.conversationId)).toBeNull();
+  });
+  it('never probes a user message during live work, a recent error, or a newly opened turn', async () => {
+    now = 4 * 60 * 60_000;
+    binding.activeTurnId = 'old-turn-that-never-ended';
+    binding.end = { kind: 'chat_error', time: now - 2 * 60 * 60_000, turnId: '' } as typeof binding.end;
+    configureInputDelivery({ applyAutomation: automate, changed, recoveryAllowed: () => true,
+      activity: () => ({ possible: true, exact: true }) });
+    const row = await enqueueInput(input());
+    expect(await pendingBrowserInputs()).toEqual([]);
+    configureInputDelivery({ applyAutomation: automate, changed, recoveryAllowed: () => true,
+      activity: () => ({ possible: false, exact: false }) });
+    binding.end = { kind: 'turn_start', turnId: binding.activeTurnId, time: now - 1_000 } as typeof binding.end;
+    expect(await pendingBrowserInputs()).toEqual([]);
+    binding.end = { kind: 'chat_error', time: now - 1_000, turnId: '' } as typeof binding.end;
+    expect(await pendingBrowserInputs()).toEqual([]);
+    expect((await listInputs()).find(candidate => candidate.id === row.id)?.state).toBe('queued');
+  });
   it('treats a missing durable outbox as an empty first-run queue', async () => {
     expect(await listInputs()).toEqual([]);
     expect(await enqueueInput(input())).toMatchObject({ state: 'queued' });

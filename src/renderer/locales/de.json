@@ -4227,5 +4227,10 @@
   "Fresh recorder after updates": "Neuer Seitenrekorder nach Updates",
   "Already-open ChatGPT tabs replace the older page helper when the extension updates.": "Bereits geöffnete ChatGPT-Tabs ersetzen nach einem Erweiterungsupdate den alten Seitenhelfer.",
   "Your setup stays intact": "Deine Einrichtung bleibt erhalten",
-  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "Designs, ECC-Skills, Diktat und vorhandene Unterhaltungen bleiben erhalten."
+  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "Designs, ECC-Skills, Diktat und vorhandene Unterhaltungen bleiben erhalten.",
+  "Queued messages can locate their chat again.": "Wartende Nachrichten können ihren Chat wiederfinden.",
+  "Safe chat recovery": "Sichere Chat-Wiederherstellung",
+  "A message held by an old failed response can reopen its exact chat to verify the native state.": "Eine von einer alten fehlgeschlagenen Antwort blockierte Nachricht kann ihren genauen Chat zur Prüfung des nativen Status erneut öffnen.",
+  "No duplicate sends": "Keine doppelten Sendungen",
+  "The original message remains unsent until ChatGPT confirms the previous response has ended.": "Die ursprüngliche Nachricht bleibt ungesendet, bis ChatGPT das Ende der vorherigen Antwort bestätigt."
 }

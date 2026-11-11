@@ -1,5 +1,28 @@
 # Changelog
 
+## [2.1.59] — Restore queued messages behind orphaned ChatGPT turns
+
+- Fix a separately verified stuck-Sending issue **after** the 2.1.58 extension
+  update: the user's queued message was blocked because its conversation had
+  an old active-turn record, a later ChatGPT error, and no matching native
+  turn_end. The compatible extension never received an input offer.
+- When the original typed outbox row has an exact, unchanged conversation and
+  turn owner, an older nonblocking chat error, and no active tool/page evidence,
+  allow one **page-only probe** for that chat. This opens its precise native
+  page for observation without disclosing the message, claiming its UUID,
+  authorizing Send, or synthesizing turn_end from a timeout.
+- The existing page recorder may reconcile the actual native end; only after
+  its durable confirmation does the same outbox row follow the normal exclusive
+  claim and Send checks. Existing pages are never replaced for the probe and
+  an already-elected tab is reused. All cases with live work or uncertain
+  ownership still wait rather than risking a duplicate.
+- Add end-to-end simulated regressions for probe-only, exactly one tab
+  election, preserving the queued row, and promotion to normal Send after
+  confirmed native completion. The prior protocol-15/recorder-23 fixes remain.
+- Preserve personal profiles, all nine themes, ECC, the 25 vetted Skills,
+  eight workflows, /ecc-all, dictation and the nine local upstream PR
+  integrations. This local release does not install or publish itself.
+
 ## [2.1.58] — Emergency recovery for stuck sending after the 2.1.57 update
 
 - Diagnose the actual **running** browser-extension bridge protocol rather than

@@ -4143,5 +4143,10 @@
   "Fresh recorder after updates": "更新后使用新版页面记录器",
   "Already-open ChatGPT tabs replace the older page helper when the extension updates.": "更新扩展时，已打开的 ChatGPT 标签页会替换旧版页面辅助程序。",
   "Your setup stays intact": "保留现有设置",
-  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "主题、ECC Skills、语音输入和已有对话均予以保留。"
+  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "主题、ECC Skills、语音输入和已有对话均予以保留。",
+  "Queued messages can locate their chat again.": "排队中的消息可以重新找到对应的对话。",
+  "Safe chat recovery": "安全恢复对话",
+  "A message held by an old failed response can reopen its exact chat to verify the native state.": "如果旧回复出错，待发消息可以打开原对话以确认真实状态。",
+  "No duplicate sends": "防止重复发送",
+  "The original message remains unsent until ChatGPT confirms the previous response has ended.": "只有 ChatGPT 确认上一条回复已结束，原消息才会进入正常发送流程。"
 }

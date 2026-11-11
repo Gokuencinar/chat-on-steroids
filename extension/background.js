@@ -2338,6 +2338,10 @@ async function deliverDesktopInputs(inputs, background, reusableConversations = 
     const marker = `cos-input=${encodeURIComponent(input.id)}`;
     const candidates = tabs.filter(tab => matchesInput(input, tab));
     let tab = candidates.sort((a, b) => a.id - b.id)[0];
+    // A page-only stale-turn probe is not an input handout. If its exact chat
+    // is already open, leave that document to reconcile native activity; never
+    // invoke clf-desktop-input, make a draft or claim the queued message.
+    if (input.probeOnly === true && target && tab) continue;
     // A new chat's first message cancelled before Send: the tab the app opened for it shows only
     // ChatGPT's start page and stayed open for good (2.1.40 release round). Only that exact, still
     // owned page closes, and only when it proves nothing was typed or sent there. This entry never
@@ -2523,6 +2527,7 @@ async function deliverDesktopInputs(inputs, background, reusableConversations = 
       tabs.push(tab);
       continue;
     }
+    if (input.probeOnly === true) continue;
     offerDesktopInput(tab.id, { type: 'clf-desktop-input', id: input.id, conversationId: target,
       ...(!target && typeof input.project === 'string' && /^g-p-[0-9a-f]{32}$/.test(input.project) ? { project: input.project } : {}),
       ...(input.recovery ? { recovery: input.recovery } : {}),
