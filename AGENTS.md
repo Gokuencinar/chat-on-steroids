@@ -221,7 +221,7 @@ define the tool/config/wire contract. README and worklogs are secondary and can 
 | Stop fallback for fresh turns | On since 2.1.49 (`ui.rotateStopFallback`; disabled while fresh turns are off). Earlier configs are turned on once (`adoptStopFallback`, marked `ui.rotateStopFallbackAdopted`), because every earlier save wrote the old default; a later off stays off. | Where ChatGPT shows only Stop at a tool result it offers no Send for the continue (`ROTATION_DECLINED`, `no-send`). After `STOP_FALLBACK_AFTER_DECLINES` (2) such declines in one turn and the usual minute, the next held result takes the fallback instead of a third continue (`stopFallbackDue`/`noteStopFallback`, once per turn): `rotation-fence.ts` arms a fence (the kernel refuses that chat's calls with `ROTATION_FENCE_REFUSAL`, nothing runs, so a Stop landing mid-call cannot repeat a call, #1662), and 500 ms later `stopSessionTurn(…, { rotation: true })` queues the native Stop without turning Goal/Loop off or cancelling Compact & Resume. The stopped end of exactly that turn lifts the fence and files `fileRotationContinueAfterStop`: a `purpose: 'rotation'`, `afterStop: true` ordinary message (no `directTurn`), which `typedAfterStop` lets through once the turn shows stopped and nothing runs. The fence lifts at the processed stopped end (which files the continue), at once when the page reports it could not send that Stop (a terminal-failure receipt) or when the person's own Stop takes the turn over (no continue follows; the pending Stop is first saved without its `rotation` mark, `withdrawStopRotation`, so a restart restores neither it nor its fence), or after the Stop's 120 s budget plus 15 s (`FENCE_MS`) without a stopped end; fences are kept in the durable store `rotation-fences` (`[{ conversationId,
 turnId, until }]`) and `restoreCommands` brings back what is left of each (`restoreRotationFences`), so a restart
 after ChatGPT took the Stop but before its stopped end still files the continue; the fresh-turn Stop
-goes out only once its fence is on disk (`armRotationFence` resolves), and not at all when it cannot be saved; a fresh-turn Stop carries `rotation: true`, so after a restart a pending one re-arms its fence for what is left of that time. With fresh turns at 0 minutes no fallback Stop is taken, even after declines. Live 2026-10-20 (VM): Stop 1 s after a result, then "continue", repeated no step (2 runs). |
+goes out only once its fence is on disk (`armRotationFence` resolves), and not at all when it cannot be saved; a fresh-turn Stop carries `rotation: true`, so after a restart a pending one re-arms its fence for what is left of that time. With fresh turns at 0 minutes no fallback Stop is taken, even after declines. The after-Stop continue stays owed until it is sent (`owed-continue.ts`, #2131): the stopped end that files it also notes the obligation, and while the chat is quiet for 45 s (any page report or tool call of that chat restarts the wait) a continue the page refused before Send is filed again, at most 4 times in all and for at most 2 hours; it ends when the continue was sent, anything else was written in the chat (the person's message, here or in ChatGPT), the chat is gone, or the person's own Stop. A running turn only postpones it. Live 2026-10-20 (VM): Stop 1 s after a result, then "continue", repeated no step (2 runs). |
 | Follow-up behavior | Join the running turn (`ui.followUp: 'steer'`; a broken value loads as that). | Codex's "Follow-up behavior". Each running turn starts the composer's delivery choice from this default (`queue` selects After this turn); a choice made in the send menu lasts for that turn. Cmd/Ctrl+Shift+Enter sends the other way (`sendComposer('auto' \| 'after-turn')`); with no running turn it is an ordinary send. |
 | Enter key | Enter sends (`ui.enterSends`, missing means true). | Codex's "Enter key behavior". With `false`, Enter adds a line in the composer and Cmd/Ctrl+Enter sends; Shift+Enter always adds a line and Cmd/Ctrl+Shift+Enter keeps sending the other way (Follow-up behavior). |
 | Code checkpoints | Off (`projects.codeCheckpoints`; missing or malformed means Off). | Settings → Workspace, Folders: “Save a checkpoint before each turn's first edit”. `checkpointBeforePatch` reads `getConfig()` in the main process at capture time (never a renderer claim), so a flip applies to the next patch without a restart. Off stops new turn checkpoints only: existing ones stay listed in Review and Restore, including its own “Before restore” undo entry, keeps working. §10. |
@@ -2635,7 +2635,15 @@ estimated tokens and, for the seven counted days only, verified GPT-5.6/GPT-6 se
 before them, which is not zero), then the latest limit reading. The file opens with a note that
 these are local estimates, uses English column names, local times and a UTF-8 byte-order mark,
 guards text cells against spreadsheet formulas, and holds no path, chat, account or
-conversation id. Tests: `usage-export`, `renderer-usage`.
+conversation id. Before replacing an existing CSV, Linux asks through a main-process message
+box with Cancel as the default; Electron 44's GTK chooser can ignore its native overwrite flag.
+Windows/macOS keep the native save panel's confirmation. Cancelling leaves the destination unchanged.
+New Linux destinations are published without replacement through a hard link; a name taken while
+preparing the CSV asks the same question before replacement. Volumes without hard links remain
+usable: an explicit "Save here and replace any existing file?" question authorizes atomic rename.
+Publication never copies bytes into the visible destination. The staging file is cleaned up on
+success, cancellation and failure.
+Tests: `usage-export`, `usage-export-files`, `renderer-usage`.
 
 ### Other apps on this computer (#482)
 
@@ -4455,6 +4463,16 @@ its pending attempt. Objective text survives Off/completion for later reuse. Rep
 → On → Off must operate on current durable authority, not an old callback's enabled snapshot.
 Master Off clears ordinary chat overrides while keeping internal helper-role records.
 
+**Durable control publication.** `setGoalSwitchNow` and `setGoalObjectiveNow` use
+`saveGoalControl`: serialize the save, stage its snapshot outside the accepted maps, and
+publish only after `writeDurableNow` succeeds. Synchronous clear/set/restore operations fence
+pending saves; unrelated ledger changes cause rebasing. Compact & Resume retires pending
+source-switch saves and retargets pending objective saves to the replacement conversation.
+Failed or superseded saves repair disk from the current accepted projection rather than
+rolling memory back over newer changes. `test/goal-control-race.test.ts` covers delayed and
+rejected renames, supersession, movement, rebasing and corrective-write failures. This is the
+per-ledger publication boundary; master/config/secret changes remain separate ledgers (§21).
+
 Deliberate On files/rearms an obligation **only when the chat is idle**: a proven eligible final
 or an exhausted model-specific silence/failure window with no current work. Generating chats,
 running MCP calls and an unexpired ten-/two-minute window do not file a ticket merely because
@@ -5159,7 +5177,25 @@ Captured ChatGPT HTML passes a strict allowlist; authored plain text stays text.
 citation ranges use Unicode code points and map to UTF-16 before slicing. Exact uploaded-file
 names render as plain chips; unresolved file citations do not gain invented local links.
 Plain text leaving the timeline (Markdown export, search index and snippets, turn notifications and `modelFacingText` for Goal/Loop and completed answers) passes `providerEntitiesAsMarkdown` first: the raw text's private-use entities (U+E200 name U+E202 field … U+E201) become `[label](address)` for `url` and are dropped otherwise, so a link card never reads as "urlLabelhttps://…".
+Answer actions, direct answer export and `/copy` share `shared/markdown-export.ts::completedTurnIds`:
+a later-sequence `turn_start` revokes completion until that same turn ends as `completed` again.
+Boundary sequence numbers, not display order, decide this even when chronology regroups the starts. Older
+completed turns and final messages recorded outside a turn remain available; whole-chat export is unchanged.
+Copy and Markdown/HTML export read overflow for both the answer text and its recorded drawing
+through `session/markdown-export.ts::fullText` before filling DIL table rows. Recovery is serialized
+across copy/export/preview calls so only one item owns large asset buffers at a time; rejection
+releases the next item. Only a recovered drawing whose UTF-16 length matches its recorded `chars`
+and whose UTF-8 re-encoding exactly matches the stored bytes is marked complete.
+An absent, unreadable, oversized, length-mismatched or invalid-UTF-8 drawing keeps its
+truncated flag, is not used as evidence of a whole table, and logs why without content or identity. Drawing
+reads use `readAsset`'s bounded byte path, up to four UTF-8 bytes per supported overflow character
+(32 MiB, including legacy assets above today's write cap). Saved fields and renderer bounds stay unchanged.
 A whole chat as one HTML page is built by `shared/html-export.ts` `transcriptHtml` and only through Share's preview (`sessions:sharePage`, §9): what a person wrote is escaped plain text; answers are Markdown drawn with raw HTML escaped (a block keeps its lines), a picture becomes a link to it and only http(s)/mailto links stay links. The page has inline styles only and a `default-src 'none'` policy, so it runs no script and loads nothing. Its title and texts always pass `redactSecretText`; with `hide`, also `redactPersonalText` (email addresses, the user name in home-folder paths). Every "[redacted]" then shows as one `.hidden` mark in the interface language, never inside a link or attribute; `hiddenCount` counts them. The Markdown export stays exact.
+Answer copy, Markdown transcript and shared HTML use `shared/markdown-export.ts::trimMarkdown`
+to remove surrounding blank lines without stripping first-line code indentation. User-message
+whitespace handling is unchanged.
+Multi-message answers insert an empty HTML comment before a later message's indented code,
+closing the previous list/paragraph; ordinary messages retain their blank-line separator.
 An assistant message may carry `references`: the sources behind its inline
 `:chatgpt-content-reference{index="N"}` citations. `extension/fiber.js` `citedSources` reads
 them from each citation pill's own props (the list its hover card pages through, plus the reply
@@ -6611,10 +6647,10 @@ shared-tree change may already have addressed them.
   and phase rather than ordinary-turn idleness. Suspended-tab repair retains its separate
   existing action checks.
   Keep their operation-specific authority current through the browser action boundary.
-- **Goal publication:** explicit switch writes serialize, but mutate shared memory before
-  the awaited durable write; synchronous clear/move paths and objective/reply mutations do not
-  all share the same semantic transaction. Intent is durable commit before visible state, with
-  rollback unable to overwrite a newer accepted change.
+- **Goal reply publication:** reply-obligation mutations such as `acceptGoalReplyNow` still
+  change the shared reply map before their durable write and restore a snapshot on failure.
+  They do not use the staged switch/objective control boundary in §17; reply-ledger concurrency
+  still needs its own semantic transaction review.
 - **Goal cross-ledger controls:** master/config/secret changes still cross separate ledgers.
   Attempt invalidation now preserves debt, but these remaining controls still need one durable
   semantic transaction and effective current-setting enforcement.

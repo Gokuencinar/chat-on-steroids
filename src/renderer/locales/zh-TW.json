@@ -1,4 +1,13 @@
 {
+  "Sharper themes, safer recovery, and the newest official Chat On Steroids updates.": "更清晰的主題、更安全的復原，以及 Chat On Steroids 的最新官方更新。",
+  "Nine themes, clearer text": "九款主題，文字更易閱讀",
+  "Rounded message boxes and the composer give letters room to breathe, even when zoomed in.": "圓角訊息框和輸入框為文字留出更多空間，即使放大顯示也不會裁切字元。",
+  "Search and schedules": "搜尋與排程",
+  "Find messages across long conversations and manage scheduled messages more clearly.": "在長篇對話中尋找訊息，並更清楚地管理排程訊息。",
+  "Safer file changes": "更安全的檔案修改",
+  "More reliable remote saves, reopened answer exports, and resumed conversations.": "遠端儲存、重新開啟的回答匯出，以及對話續接都更加可靠。",
+  "Better model diagnostics": "更精確的模型診斷",
+  "Model-selection errors give more precise reasons without losing the first-send safeguards.": "模型選擇錯誤會提供更明確的原因，同時保留首次傳送的保護措施。",
   "Steps that need you, Telegram notifications, and safer long chats.": "需要你參與的步驟、Telegram 通知，以及更可靠的長篇對話。",
   "Your answer, your choice": "由你決定",
   "When an automated step needs your input, it asks and waits.": "自動執行的步驟需要你的輸入時，會先詢問並等待回覆。",
@@ -4112,5 +4121,13 @@
   "Let replies send messages to chats": "允許回覆以訊息傳送到對話",
   "A reply to a notification goes to that chat as your message, and ChatGPT may then run tools on this computer. Anyone who can use your Telegram account could do the same.": "回覆通知會以你的訊息傳送到該對話，ChatGPT 之後可能在這台電腦上執行工具。任何能使用你的 Telegram 帳號的人都能這麼做。",
   "From Telegram": "來自 Telegram",
-  "Send /start with the code shown in Chat On Steroids: Settings → Phone notifications → Telegram.": "請傳送 /start 加上 Chat On Steroids 中顯示的代碼：設定 → 手機通知 → Telegram。"
+  "Send /start with the code shown in Chat On Steroids: Settings → Phone notifications → Telegram.": "請傳送 /start 加上 Chat On Steroids 中顯示的代碼：設定 → 手機通知 → Telegram。",
+  "A list of your scheduled messages, and search through whole long chats.": "已排程訊息的清單，以及對完整長聊天的搜尋。",
+  "One list of every scheduled message, where you can pause, run or delete each.": "所有已排程訊息的一份清單，可對每則暫停、立即執行或刪除。",
+  "Search whole chats": "搜尋完整聊天",
+  "Search now reads the whole history of very long chats.": "搜尋現在會讀取超長聊天的全部歷史。",
+  "Compact & Resume holds up": "壓縮並繼續更穩定",
+  "A page reload in a Project no longer makes it fail every time.": "在專案中重新載入頁面不再每次都失敗。",
+  "Skills only when wanted": "技能僅在需要時使用",
+  "A Skill is not chosen when you say not to use it.": "你說不要使用時，不會選中該技能。"
 }

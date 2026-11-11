@@ -1,4 +1,13 @@
 {
+  "Sharper themes, safer recovery, and the newest official Chat On Steroids updates.": "더 선명해진 테마, 안전한 복구, 최신 공식 Chat On Steroids 업데이트.",
+  "Nine themes, clearer text": "9가지 테마, 더 읽기 쉬운 글자",
+  "Rounded message boxes and the composer give letters room to breathe, even when zoomed in.": "모서리가 둥근 메시지 상자와 입력창에서 화면을 확대해도 글자가 잘리지 않도록 여백을 확보했습니다.",
+  "Search and schedules": "검색 및 예약",
+  "Find messages across long conversations and manage scheduled messages more clearly.": "긴 대화에서 메시지를 찾고 예약된 메시지를 더 명확하게 관리하세요.",
+  "Safer file changes": "더 안전한 파일 변경",
+  "More reliable remote saves, reopened answer exports, and resumed conversations.": "원격 저장, 다시 연 답변 내보내기, 대화 이어 하기가 더 안정적으로 작동합니다.",
+  "Better model diagnostics": "개선된 모델 진단",
+  "Model-selection errors give more precise reasons without losing the first-send safeguards.": "첫 메시지 전송 보호 기능은 유지하면서 모델 선택 오류의 원인을 더 정확하게 알려 줍니다.",
   "Steps that need you, Telegram notifications, and safer long chats.": "사용자 확인이 필요한 단계, Telegram 알림, 긴 채팅의 안정성이 개선되었습니다.",
   "Your answer, your choice": "선택은 당신에게 달려 있습니다",
   "When an automated step needs your input, it asks and waits.": "자동화된 단계에 입력이 필요하면 사용자에게 묻고 답변을 기다립니다.",
@@ -4112,5 +4121,13 @@
   "Let replies send messages to chats": "답장을 채팅 메시지로 보내기",
   "A reply to a notification goes to that chat as your message, and ChatGPT may then run tools on this computer. Anyone who can use your Telegram account could do the same.": "알림에 답장하면 그 채팅에 내 메시지로 전달되고, ChatGPT가 이 컴퓨터에서 도구를 실행할 수 있습니다. 내 Telegram 계정을 쓸 수 있는 사람이라면 누구나 같은 일을 할 수 있습니다.",
   "From Telegram": "Telegram에서",
-  "Send /start with the code shown in Chat On Steroids: Settings → Phone notifications → Telegram.": "Chat On Steroids에 표시된 코드와 함께 /start를 보내세요: 설정 → 휴대폰 알림 → Telegram."
+  "Send /start with the code shown in Chat On Steroids: Settings → Phone notifications → Telegram.": "Chat On Steroids에 표시된 코드와 함께 /start를 보내세요: 설정 → 휴대폰 알림 → Telegram.",
+  "A list of your scheduled messages, and search through whole long chats.": "예약 메시지 목록과 긴 채팅 전체 검색.",
+  "One list of every scheduled message, where you can pause, run or delete each.": "모든 예약 메시지를 한 목록에서 보고 각각 일시 중지, 지금 실행, 삭제할 수 있습니다.",
+  "Search whole chats": "채팅 전체 검색",
+  "Search now reads the whole history of very long chats.": "이제 검색이 아주 긴 채팅의 전체 기록을 읽습니다.",
+  "Compact & Resume holds up": "압축 후 계속이 안정적",
+  "A page reload in a Project no longer makes it fail every time.": "프로젝트에서 페이지를 새로 고쳐도 매번 실패하지 않습니다.",
+  "Skills only when wanted": "원할 때만 Skill",
+  "A Skill is not chosen when you say not to use it.": "사용하지 말라고 하면 Skill이 선택되지 않습니다."
 }

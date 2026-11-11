@@ -49,7 +49,10 @@ app.whenReady().then(async () => {
       },
       removeSetupProfile:id=>{config.setupProfiles=config.setupProfiles.filter(p=>p.id!==id);return ok(state)}
     },{get:(target,key)=>key in target?target[key]:()=>ok(null)});
-    await import('/main.ts');
+    await import('/main.ts').catch(error => {
+      window.fixtureError = String(error?.stack || error);
+      throw error;
+    });
     const still=document.createElement('style'); still.id='fixture-motion-freeze'; still.textContent='*,*::before,*::after{animation:none!important;transition:none!important}'; document.head.append(still);
     window.fixtureState=state; window.fixtureReady=true;
   `;
@@ -83,8 +86,9 @@ app.whenReady().then(async () => {
       await new Promise(r=>setTimeout(r,200));
       fs.writeFileSync(path.join(output,name),(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
     };
-    for(let i=0;i<100 && !(await js('!!window.fixtureReady && document.querySelectorAll(".project-group > .sess").length === 5'));i++) await new Promise(r=>setTimeout(r,25));
-    assert.equal(await js('!!window.fixtureReady'),true);
+    for(let i=0;i<300 && !(await js('!!window.fixtureReady && document.querySelectorAll(".project-group > .sess").length === 5'));i++) await new Promise(r=>setTimeout(r,40));
+    const fixtureStatus=await js(`({ready:!!window.fixtureReady,error:window.fixtureError||null,projectRows:document.querySelectorAll('.project-group > .sess').length,htmlReady:document.readyState})`);
+    assert.equal(fixtureStatus.ready,true,'Fixture did not finish initialization: '+JSON.stringify(fixtureStatus));
     const change = async (id,value) => {
       await js(`(() => {const input=document.getElementById(${JSON.stringify(id)});input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
       await js('new Promise(r=>setTimeout(r,40))');
@@ -494,6 +498,45 @@ app.whenReady().then(async () => {
         })()`);
       }
       const rich = await richScene();
+      // Rounded-corner text regression: each skin must preserve actual glyphs,
+      // including accent/CJK descenders, when its fonts, spacing and zoom grow.
+      // The fixture is local DOM only; no message is posted to ChatGPT.
+      for (const [fontSize, lineSpacing, zoom] of [[14, 100, 1], [18, 200, 1.25]]) {
+        await change('appearanceSize', String(fontSize));
+        await change('appearanceLineSpacing', String(lineSpacing));
+        win.webContents.setZoomFactor(zoom);
+        const geometry = await js(`(() => {
+          const input=document.getElementById('chatInput');
+          input.value='ÁÉÍÓÚ ñ Ç Ü ß — gjpqy QÅ\\n漢字かな한글';
+          input.dispatchEvent(new Event('input',{bubbles:true}));
+          const bubble=document.querySelector('#appearance-rich-fixture .user-message-text');
+          bubble.textContent='ÁÉÍÓÚ ñ Ç Ü ß — gjpqy QÅ 漢字かな한글';
+          const shell=document.getElementById('composer');
+          shell.classList.add('is-resizing');
+          const css=getComputedStyle(shell),text=getComputedStyle(input),msg=getComputedStyle(bubble);
+          const box=bubble.getBoundingClientRect(),view=document.getElementById('chatBody').getBoundingClientRect();
+          const range=document.createRange();range.selectNodeContents(bubble);
+          const glyphs=[...range.getClientRects()];
+          const result={textHeight:input.clientHeight,neededHeight:input.scrollHeight,
+            textPadding:parseFloat(text.paddingLeft),textTop:parseFloat(text.paddingTop),
+            shellOverflow:css.overflow, bubbleClip:msg.clipPath,
+            bubblePadding:parseFloat(msg.paddingInlineStart),bubbleWidth:box.width,
+            readerOverflow:document.getElementById('chatBody').scrollWidth-document.getElementById('chatBody').clientWidth,
+            glyphContained:glyphs.every(rect=>rect.left>=box.left+7&&rect.right<=box.right-7&&rect.top>=box.top+6&&rect.bottom<=box.bottom-6),
+            withinReader:box.left>=view.left-2&&box.right<=view.right+2};
+          shell.classList.remove('is-resizing');
+          return result;
+        })()`);
+        assert.ok(geometry.textHeight>20&&geometry.neededHeight<=geometry.textHeight+2&&
+          geometry.textPadding>=8&&geometry.textTop>=2&&geometry.shellOverflow==='visible'&&
+          geometry.bubbleClip==='none'&&geometry.bubblePadding>=16&&geometry.bubbleWidth>70&&
+          geometry.readerOverflow<=2&&geometry.glyphContained&&geometry.withinReader,
+          preset+' rounded text geometry '+JSON.stringify({fontSize,lineSpacing,zoom,geometry}));
+        if(fontSize===18) await screenshot('skin-'+preset+'-legibility-zoom125.png');
+      }
+      win.webContents.setZoomFactor(1);
+      await change('appearanceLineSpacing','100');
+      await change('appearanceSize','14');
       const referenceRich = ['win95','solar'].includes(preset)?classicLightRich:classicDarkRich;
       assert.ok(rich.fixtureHeight>75 && rich.readerOverflow<=2,
         preset+' rich fixture overflows the reader: '+JSON.stringify(rich));

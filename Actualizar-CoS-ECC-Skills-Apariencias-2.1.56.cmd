@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-title CoS 2.1.55 - ECC Skills y nueve apariencias
+title CoS 2.1.56 - ECC Skills y nueve apariencias
 rem SOLO compilacion local. No Git fetch/merge/commit, no borrado de AppData,
 rem no cierre forzado de procesos, no desinstalacion ni limpieza de carpetas.
 rem Sin argumentos: typecheck/tests, compilar, confirmar, respaldo e instalar.
@@ -28,13 +28,13 @@ exit /b %COS_ECC_EXIT%
 # POWERSHELL_PAYLOAD
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$version = '2.1.55'
+$version = '2.1.56'
 $root = [IO.Path]::GetFullPath((Split-Path -Parent $env:COS_ECC_UPDATER))
 $mode = [string]$env:COS_ECC_MODE
 if ($mode -eq '/quiet') { $mode = '/check' } # No interactive installer in noninteractive mode.
 $installer = Join-Path $root 'release\Chat-On-Steroids-Setup-x64.exe'
 $unpacked = Join-Path $root 'release\win-unpacked'
-$buildPin = Join-Path $root 'release\CoS-2.1.55-local-build.json'
+$buildPin = Join-Path $root 'release\CoS-2.1.56-local-build.json'
 $resourceSkills = Join-Path $root 'resources\ecc\v2.2.3\skills'
 $packagedSkills = Join-Path $unpacked 'resources\ecc\v2.2.3\skills'
 $packagedEcc = Join-Path $unpacked 'resources\ecc\v2.2.3'
@@ -74,7 +74,7 @@ function Source-Fingerprints {
   }
   foreach ($name in @('package.json','package-lock.json','electron-builder.yml',
                      'docs\ecc-all\SKILL.md','resources\ecc\v2.2.3\install-manifest.json',
-                     'docs\licenses\ecc-LICENSE','Actualizar-CoS-ECC-Skills-Apariencias-2.1.55.cmd')) {
+                     'docs\licenses\ecc-LICENSE','Actualizar-CoS-ECC-Skills-Apariencias-2.1.56.cmd')) {
     $file = Join-Path $root $name
     [void](Require-File $file)
     [void]$all.Add([pscustomobject]@{ path=$name.Replace('\','/'); sha256=(Sha $file) })
@@ -275,7 +275,7 @@ function Backup-Install([string]$source) {
   $links = @(Get-ChildItem -LiteralPath $source -Force -Recurse -ErrorAction Stop |
     Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } | Select-Object -First 1)
   Need ($links.Count -eq 0) 'La instalacion contiene un enlace/junction; respaldo total no verificable. Instalacion cancelada.'
-  $destination = Join-Path $backupRoot ('2.1.55-before-ECC-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+  $destination = Join-Path $backupRoot ('2.1.56-before-ECC-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
   Need (-not (Test-Path -LiteralPath $destination)) 'El respaldo ya existe; no se sobrescribira.'
   [void](New-Item -ItemType Directory -Path $destination -ErrorAction Stop)
   # No /MIR, no /PURGE, no /MOVE, no /DEL: copy only, never delete original.
@@ -326,8 +326,8 @@ try {
   $locks = (& node.exe -p "JSON.stringify([require('./package-lock.json').version,require('./package-lock.json').packages[''].version])") | ConvertFrom-Json
   Assert-Exit 'Leer package-lock.json'
   $versions = @($pkg.version,$ext.version,$found.Groups[1].Value,$locks[0],$locks[1])
-  Need (@($versions | Where-Object { $_ -ne $version }).Count -eq 0) 'Versiones de app/extension/lockfile distintas de 2.1.55.'
-  Write-Host 'Chat On Steroids 2.1.55 / ECC + 9 apariencias + dictado - LOCAL Windows x64'
+  Need (@($versions | Where-Object { $_ -ne $version }).Count -eq 0) 'Versiones de app/extension/lockfile distintas de 2.1.56.'
+  Write-Host 'Chat On Steroids 2.1.56 / ECC + 9 apariencias + dictado - LOCAL Windows x64'
   Write-Host ('Repositorio: ' + $root)
   Write-Host '9 apariencias integradas; el paquete ECC es opcional y conserva personalizaciones.'
   if ($mode -eq '' -or $mode -eq '/build-only') {
@@ -369,7 +369,7 @@ try {
   Write-Host 'La configuracion en APPDATA\chat-on-steroids queda fuera del respaldo y fuera del instalador.'
   Write-Host 'El instalador NSIS sera interactivo: selecciona la MISMA carpeta que muestra arriba.'
   if ($mode -ne '/install-built' -or $env:COS_ECC_ASSUME_YES -ne '1') {
-    $answer = Read-Host 'Hacer respaldo e iniciar instalacion de ECC 2.1.55? [S/N]'
+    $answer = Read-Host 'Hacer respaldo e iniciar instalacion de ECC 2.1.56? [S/N]'
     if ($answer -notmatch '^[sSyY]$') {
       Write-Host 'Cancelado sin cambios en la instalacion.'
       exit 0

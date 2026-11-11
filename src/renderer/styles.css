@@ -2500,7 +2500,9 @@ select {
   width: 100%;
   padding: 8px 12px;
   border: 1px solid var(--edge);
-  border-radius: var(--r-sm);
+  /* Card radii may be very large in immersive skins; input glyphs must stay
+     inside the usable rectangle rather than the curve of a 16+ px corner. */
+  border-radius: min(var(--r-sm), 10px);
   background: var(--card);
   font: inherit;
   font-size: calc(13px * var(--text-scale, 1));
@@ -2684,7 +2686,8 @@ input[readonly] {
 .composer { --hover: color-mix(in srgb, var(--card) 88%, var(--ink)); --control-selected: color-mix(in srgb, var(--card) 94%, var(--ink)); --control-pressed: color-mix(in srgb, var(--card) 82%, var(--ink)); position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto 36px; align-content: end; align-items: center; gap: 8px; width: calc(100% - 48px); max-width: 860px; margin: 14px auto 24px; border: 1px solid var(--composer-edge); border-radius: 22px; background: var(--card); padding: 14px 12px 10px; }
 /* Keep the upstream resting optical center independent of a growing draft. */
 #timelineEmpty { position: absolute; top: calc(50% - var(--welcome-resting-composer) / 2 + 1em + 8px - 5vh); left: 24px; right: 24px; min-height: 0; margin: 0; padding: 0; transform: translateY(-50%); pointer-events: none; }
-.composer.is-resizing { overflow: clip; will-change: height; }
+/* A temporary animated outer height must not crop text or popovers at its rounded edge. */
+.composer.is-resizing { overflow: visible; will-change: height; }
 /* Skills library and selection design adapted from igorbelchior86's #260. */
 .composer-selected-skills { grid-column: 1 / -1; grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 2px 8px; min-width: 0; }
 .composer-selected-skills[hidden] { display: none; }
@@ -2712,7 +2715,7 @@ input[readonly] {
 .composer textarea:focus { box-shadow: none; }
 /* Chromium owns content height, including padding, hidden-to-visible layout and
    wrapping after width changes. Measuring scrollHeight while hidden yields zero. */
-.composer textarea { grid-column: 1 / -1; grid-row: 1; width: 100%; field-sizing: content; min-height: 24px; max-height: 220px; resize: none; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: calc(15px * var(--text-scale, 1)); line-height: 1.6; padding: 0 2px 14px; }
+.composer textarea { grid-column: 1 / -1; grid-row: 1; width: 100%; field-sizing: content; min-height: 24px; max-height: 220px; resize: none; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: calc(15px * var(--text-scale, 1)); line-height: 1.6; padding: 2px clamp(8px, .6rem, 12px) 14px; }
 .composer #chatInput[hidden], .composer #compactPasteCard[hidden], .composer #compactPasteToggle[hidden] { display: none; }
 .compact-paste-card { grid-column: 1 / -1; grid-row: 1; min-width: 0; border: 1px solid var(--line); border-radius: 13px; padding: 10px 12px; background: var(--sunk); color: var(--ink); }
 .compact-paste-summary { display: block; font-weight: 650; font-size: calc(13px * var(--text-scale, 1)); }
@@ -2827,8 +2830,8 @@ input[readonly] {
    the unmasked row instead, without changing the hover fade or the row's measured size. */
 #sessionList:not(.is-inbox) .sess:has(> .sess-top:focus-visible) { outline: 2px solid var(--blue); outline-offset: -2px; }
 #sessionList:not(.is-inbox) .sess:has(> .sess-top:focus-visible) > .sess-top { outline: none; }
-.sess-top .sess-rename { flex: 1; min-width: 0; margin: -1px 0; padding: 0 6px; height: 24px; border: 1px solid var(--accent); border-radius: 6px;
-  background: var(--card); color: var(--ink); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 22px; outline: none;
+.sess-top .sess-rename { flex: 1; min-width: 0; margin: -1px 0; padding: 2px 6px; min-height: 24px; border: 1px solid var(--accent); border-radius: 6px;
+  background: var(--card); color: var(--ink); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.4; outline: none;
   cursor: text; user-select: text; }
 .session-status { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .session-status.is-active, .session-status.is-working { width: 12px; height: 12px; background: transparent; border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent); border-top-color: var(--accent); animation: session-spin 900ms linear infinite; }
@@ -3159,7 +3162,7 @@ input[readonly] {
   .answer-export::details-content, .answer-export-menu { transition: none; transform: none; animation: none !important; }
 }
 
-.said.is-user { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding: 0; margin: 4px 0 4px auto; max-width: 82%; width: fit-content; }
+.said.is-user { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding: 0; margin: 4px 0 4px auto; max-width: 82%; width: fit-content; min-width: 0; }
 /* Reserve once, before native reaction metadata arrives. Badge changes never
    alter the bubble, attachments or the next row's geometry. */
 .said.is-user.has-reaction-slot { position: relative; margin-bottom: 26px; }
@@ -3167,7 +3170,7 @@ input[readonly] {
 .said.is-user.has-reaction-slot.has-input-receipt { margin-bottom: 26px; }
 /* Delivery stays at the right edge; a reaction shares the footer to its left. */
 .has-reaction-slot.has-input-receipt > .message-reaction { inset-inline-end: 30px; }
-.user-message-text, .pending-message-text { max-width: 100%; padding: 16px 20px; border-radius: 20px; background: var(--hover); }
+.user-message-text, .pending-message-text { max-width: 100%; min-width: 0; padding: max(16px, .9em) max(20px, 1.15em); border-radius: 20px; background: var(--hover); overflow-wrap: anywhere; }
 
 .said b {
   display: none;

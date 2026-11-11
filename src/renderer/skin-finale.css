@@ -317,7 +317,7 @@
 ) {
   font-family: var(--mono);
   letter-spacing: .015em;
-  line-height: 1.65;
+  line-height: calc(1.65 * var(--line-spacing, 1));
   font-variant-ligatures: none;
 }
 :root[data-appearance-style='terminal'] .msg.rich :is(h1, h2, h3, h4, h5, h6) {

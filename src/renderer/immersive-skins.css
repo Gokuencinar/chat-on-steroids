@@ -338,7 +338,7 @@
   font-weight: 700;
 }
 :root[data-appearance-style='win95'] .composer { border-radius: 0; box-shadow: 2px 2px 0 #777; }
-:root[data-appearance-style='win95'] .composer textarea { border: 1px solid #777; border-radius: 0; padding: 6px; }
+:root[data-appearance-style='win95'] .composer textarea { border: 1px solid #777; border-radius: 0; padding: 8px 10px 10px; }
 :root[data-appearance-style='win95'] .sidebar-brand strong { font-weight: 700; }
 :root[data-appearance-style='win95'] :is(.user-message-text, .said.is-user) { border-radius: 0; border: 1px solid #777; box-shadow: 2px 2px #8886; }
 

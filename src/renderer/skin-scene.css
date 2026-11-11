@@ -315,8 +315,10 @@
 }
 :root[data-appearance-style='cyberpunk'] .said.is-user .user-message-text {
   border-left: 3px solid #29f0f7;
-  border-radius: 2px;
-  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 9px 100%, 0 calc(100% - 9px));
+  /* Angled corners via border geometry instead of clipping the entire text
+     layer: the latter can cut glyph ink and selection near the 9px notches. */
+  border-radius: 2px 11px 2px 11px;
+  clip-path: none;
 }
 :root[data-appearance-style='cyberpunk'] .msg.rich pre {
   border-left: 3px solid #ff3fcf;

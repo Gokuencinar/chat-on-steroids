@@ -104,6 +104,15 @@ export function installComposerHeightMotion(composer: HTMLElement): () => void {
   }
 
   function animateHeight(from: number, to: number): void {
+    // Native content-sizing has already laid out the new lines when this runs.
+    // Animating a smaller outer height while the textarea grows can mask glyphs
+    // against the rounded edge for the full duration. Grow immediately; only
+    // shrink while animating, when the new content already fits both endpoints.
+    if (to > from + HEIGHT_EPSILON) {
+      settledHeight = to;
+      composer.classList.remove('is-resizing');
+      return;
+    }
     if (Math.abs(from - to) <= HEIGHT_EPSILON || reducedMotion?.matches || typeof composer.animate !== 'function') {
       settledHeight = to;
       composer.classList.remove('is-resizing');

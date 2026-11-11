@@ -57,14 +57,24 @@ describe('composer height motion', () => {
 
   const flush = async (): Promise<void> => { await Promise.resolve(); await Promise.resolve(); };
 
-  it('animates between native composer heights and releases height back to CSS', async () => {
+  it('grows immediately so native textarea glyphs never sit outside a smaller animated rounded box', () => {
     const dispose = installComposerHeightMotion(composer);
     resize!();
     height = 128;
     resize!();
+    expect(composer.animate).not.toHaveBeenCalled();
+    expect(composer.classList.contains('is-resizing')).toBe(false);
+    dispose();
+  });
 
+  it('animates safe shrinking and releases height back to CSS', async () => {
+    height = 128;
+    const dispose = installComposerHeightMotion(composer);
+    resize!();
+    height = 80;
+    resize!();
     expect(composer.animate).toHaveBeenCalledWith(
-      [{ height: '80px' }, { height: '128px' }],
+      [{ height: '128px' }, { height: '80px' }],
       { duration: 220, easing: 'cubic-bezier(.16, 1, .3, 1)' }
     );
     expect(composer.classList.contains('is-resizing')).toBe(true);
@@ -76,10 +86,10 @@ describe('composer height motion', () => {
     dispose();
   });
 
-  it('converges to content added while an earlier resize is in flight', async () => {
+  it('cancels a shrinking transition and grows without clipping content added mid-animation', async () => {
     installComposerHeightMotion(composer);
     resize!();
-    height = 112;
+    height = 64;
     resize!();
     height = 164;
     resize!();
@@ -87,11 +97,8 @@ describe('composer height motion', () => {
 
     animations[0]!.finish();
     await flush();
-    expect(animations).toHaveLength(2);
-    expect(composer.animate).toHaveBeenLastCalledWith(
-      [{ height: '112px' }, { height: '164px' }],
-      { duration: 220, easing: 'cubic-bezier(.16, 1, .3, 1)' }
-    );
+    expect(animations).toHaveLength(1);
+    expect(composer.classList.contains('is-resizing')).toBe(false);
   });
 
   it('establishes a fresh baseline after a hidden view instead of animating stale geometry', () => {

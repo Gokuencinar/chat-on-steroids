@@ -1,4 +1,13 @@
 {
+  "Sharper themes, safer recovery, and the newest official Chat On Steroids updates.": "Apariencias más legibles, recuperación más segura y las últimas novedades oficiales de Chat On Steroids.",
+  "Nine themes, clearer text": "Nueve apariencias, texto más legible",
+  "Rounded message boxes and the composer give letters room to breathe, even when zoomed in.": "Los mensajes y el cuadro de escritura dejan más espacio a las letras, incluso al ampliar la pantalla.",
+  "Search and schedules": "Búsquedas y programaciones",
+  "Find messages across long conversations and manage scheduled messages more clearly.": "Encuentra mensajes en conversaciones largas y gestiona las programaciones con mayor claridad.",
+  "Safer file changes": "Cambios de archivos más seguros",
+  "More reliable remote saves, reopened answer exports, and resumed conversations.": "Guardado remoto, exportación de respuestas reabiertas y reanudación de chats más fiables.",
+  "Better model diagnostics": "Diagnóstico de modelos mejorado",
+  "Model-selection errors give more precise reasons without losing the first-send safeguards.": "Los errores de selección de modelo muestran causas más precisas sin perder la protección del primer envío.",
   "Steps that need you, Telegram notifications, and safer long chats.": "Pasos que requieren tu intervención, avisos de Telegram y chats largos más fiables.",
   "Your answer, your choice": "Tú decides los pasos",
   "When an automated step needs your input, it asks and waits.": "Si un paso automático necesita tu respuesta, te pregunta y espera.",
@@ -4280,5 +4289,13 @@
   "Let replies send messages to chats": "Permitir que las respuestas envíen mensajes a los chats",
   "A reply to a notification goes to that chat as your message, and ChatGPT may then run tools on this computer. Anyone who can use your Telegram account could do the same.": "Una respuesta a una notificación llega a ese chat como mensaje tuyo, y ChatGPT puede entonces ejecutar herramientas en este ordenador. Cualquiera que pueda usar tu cuenta de Telegram podría hacer lo mismo.",
   "From Telegram": "Desde Telegram",
-  "Send /start with the code shown in Chat On Steroids: Settings → Phone notifications → Telegram.": "Envía /start con el código que muestra Chat On Steroids: Ajustes → Notificaciones en el teléfono → Telegram."
+  "Send /start with the code shown in Chat On Steroids: Settings → Phone notifications → Telegram.": "Envía /start con el código que muestra Chat On Steroids: Ajustes → Notificaciones en el teléfono → Telegram.",
+  "A list of your scheduled messages, and search through whole long chats.": "Una lista de tus mensajes programados y búsqueda en chats largos completos.",
+  "One list of every scheduled message, where you can pause, run or delete each.": "Una lista de todos los mensajes programados, donde puedes pausar, ejecutar o eliminar cada uno.",
+  "Search whole chats": "Buscar en chats completos",
+  "Search now reads the whole history of very long chats.": "La búsqueda ahora lee todo el historial de chats muy largos.",
+  "Compact & Resume holds up": "Compactar y continuar aguanta",
+  "A page reload in a Project no longer makes it fail every time.": "Recargar la página en un proyecto ya no hace que falle siempre.",
+  "Skills only when wanted": "Skills solo si se piden",
+  "A Skill is not chosen when you say not to use it.": "No se elige una Skill cuando dices que no se use."
 }

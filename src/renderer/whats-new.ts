@@ -14,6 +14,15 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.56': {
+    lead: () => t('Sharper themes, safer recovery, and the newest official Chat On Steroids updates.'),
+    highlights: [
+      { icon: 'i-palette', title: () => t('Nine themes, clearer text'), text: () => t('Rounded message boxes and the composer give letters room to breathe, even when zoomed in.') },
+      { icon: 'i-search', title: () => t('Search and schedules'), text: () => t('Find messages across long conversations and manage scheduled messages more clearly.') },
+      { icon: 'i-check-circle', title: () => t('Safer file changes'), text: () => t('More reliable remote saves, reopened answer exports, and resumed conversations.') },
+      { icon: 'i-retry', title: () => t('Better model diagnostics'), text: () => t('Model-selection errors give more precise reasons without losing the first-send safeguards.') }
+    ]
+  },
   '2.1.55': {
     lead: () => t('Steps that need you, Telegram notifications, and safer long chats.'),
     highlights: [

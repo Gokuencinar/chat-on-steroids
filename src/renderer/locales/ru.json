@@ -1,4 +1,13 @@
 {
+  "Sharper themes, safer recovery, and the newest official Chat On Steroids updates.": "Более чёткие темы, безопасное восстановление и последние официальные обновления Chat On Steroids.",
+  "Nine themes, clearer text": "Девять тем, более читаемый текст",
+  "Rounded message boxes and the composer give letters room to breathe, even when zoomed in.": "Скруглённые блоки сообщений и поле ввода оставляют достаточно места для букв даже при увеличении масштаба.",
+  "Search and schedules": "Поиск и расписание",
+  "Find messages across long conversations and manage scheduled messages more clearly.": "Находите сообщения в длинных беседах и удобнее управляйте отправкой сообщений по расписанию.",
+  "Safer file changes": "Более безопасное изменение файлов",
+  "More reliable remote saves, reopened answer exports, and resumed conversations.": "Надёжнее удалённое сохранение, экспорт повторно открытых ответов и возобновление бесед.",
+  "Better model diagnostics": "Улучшенная диагностика моделей",
+  "Model-selection errors give more precise reasons without losing the first-send safeguards.": "Ошибки выбора модели теперь объясняются точнее, а защита при первой отправке остаётся в силе.",
   "Steps that need you, Telegram notifications, and safer long chats.": "Шаги, требующие вашего участия, уведомления в Telegram и более надёжные долгие чаты.",
   "Your answer, your choice": "Решение за вами",
   "When an automated step needs your input, it asks and waits.": "Когда автоматизированному шагу потребуется ваше участие, он задаст вопрос и дождётся ответа.",
@@ -4364,5 +4373,13 @@
   "Let replies send messages to chats": "Отправлять ответы в чаты как сообщения",
   "A reply to a notification goes to that chat as your message, and ChatGPT may then run tools on this computer. Anyone who can use your Telegram account could do the same.": "Ответ на уведомление уходит в этот чат как ваше сообщение, и ChatGPT может затем запускать инструменты на этом компьютере. Любой, кто может пользоваться вашим аккаунтом Telegram, сможет сделать то же самое.",
   "From Telegram": "Из Telegram",
-  "Send /start with the code shown in Chat On Steroids: Settings → Phone notifications → Telegram.": "Отправьте /start с кодом из Chat On Steroids: Настройки → Уведомления на телефон → Telegram."
+  "Send /start with the code shown in Chat On Steroids: Settings → Phone notifications → Telegram.": "Отправьте /start с кодом из Chat On Steroids: Настройки → Уведомления на телефон → Telegram.",
+  "A list of your scheduled messages, and search through whole long chats.": "Список ваших запланированных сообщений и поиск по целым длинным чатам.",
+  "One list of every scheduled message, where you can pause, run or delete each.": "Один список всех запланированных сообщений: каждое можно приостановить, запустить сразу или удалить.",
+  "Search whole chats": "Поиск по целым чатам",
+  "Search now reads the whole history of very long chats.": "Поиск теперь читает всю историю очень длинных чатов.",
+  "Compact & Resume holds up": "Сжать и продолжить стало надёжнее",
+  "A page reload in a Project no longer makes it fail every time.": "Перезагрузка страницы в проекте больше не приводит к сбою каждый раз.",
+  "Skills only when wanted": "Навыки только по желанию",
+  "A Skill is not chosen when you say not to use it.": "Навык не выбирается, если вы просите его не использовать."
 }

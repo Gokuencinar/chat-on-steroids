@@ -29,7 +29,7 @@ app.whenReady().then(async () => {
     });
     const state = {config,hasApiKey:false,hasGoalKey:false,resolvedBinary:null,
       status:{state:'disconnected',surfaces:[]},bridge:{running:false,paired:false,present:false},
-      update:{current:params.get('version')||'2.1.55',latest:null,stage:'idle'}};
+      update:{current:params.get('version')||'2.1.56',latest:null,stage:'idle'}};
     const ok=data=>Promise.resolve({ok:true,data});
     window.seenCalls=0; window.openedLinks=[];
     window.api=new Proxy({getState:()=>ok(state),getLog:()=>ok([]),listProjects:()=>ok([]),
@@ -177,6 +177,19 @@ app.whenReady().then(async () => {
     assert.deepEqual(newer.titles,['Your answer, your choice','Telegram notifications','Scheduled chats','Reliable search']);
     await js(`document.getElementById('whatsNewNotes').click()`);
     assert.deepEqual(await js('window.openedLinks'),['https://github.com/Gokuencinar/chat-on-steroids/releases/tag/v2.1.55']);
+
+    await open('lang=en&seen=2.1.55&version=2.1.56');
+    await until(`document.getElementById('whatsNewDialog').open`);
+    const release256=await js(`(() => ({
+      version:document.getElementById('whatsNewVersion').textContent,
+      lead:document.getElementById('whatsNewLead').textContent,
+      titles:[...document.querySelectorAll('#whatsNewList b')].map(node=>node.textContent)
+    }))()`);
+    assert.equal(release256.version,'Version 2.1.56');
+    assert.match(release256.lead,/^Sharper themes/);
+    assert.deepEqual(release256.titles,['Nine themes, clearer text','Search and schedules','Safer file changes','Better model diagnostics']);
+    await js(`document.getElementById('whatsNewNotes').click()`);
+    assert.deepEqual(await js('window.openedLinks'),['https://github.com/Gokuencinar/chat-on-steroids/releases/tag/v2.1.56']);
 
     // Escape dismisses it the same way.
     await open('seen=2.1.40&version=2.1.41');
