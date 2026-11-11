@@ -1,5 +1,6 @@
 /** One browser startup owner for explicit work and durable recovery. */
-import { bridgeStatus, browserWakeConnected } from './bridge.js';
+import { bridgeStatus, browserWakeConnected, incompatibleExtensionProtocol } from './bridge.js';
+import { BRIDGE_PROTOCOL } from './version.js';
 import { isPreferredBrowserRunning, openInPreferredBrowser } from './browser.js';
 import { getConfig } from './config.js';
 
@@ -22,7 +23,14 @@ export async function wakeBrowserUrl(url: string, retry = false, backgroundStart
   // Both the process probe and durable recovery validation may yield.
   if (selected !== (getConfig().ui.chatBrowser ?? 'chrome')) return;
   if (browserWakeConnected()) { waking = null; return; }
-  if (!absent) return;
+  if (!absent) {
+    const stale = incompatibleExtensionProtocol();
+    if (stale !== null) throw new Error(
+      `Chrome still runs extension bridge protocol ${stale}, while CoS requires ${BRIDGE_PROTOCOL}. ` +
+      'Use Reload on the Chat On Steroids card in chrome://extensions, then refresh the ChatGPT tab and retry this queued message.'
+    );
+    return;
+  }
   if (retry && waking === prior && (waking?.failed || waking?.finished)) waking = null;
   // Until the extension registers, another explicit send belongs to the same startup.
   // A changed browser choice starts a distinct attempt without adopting the old family.

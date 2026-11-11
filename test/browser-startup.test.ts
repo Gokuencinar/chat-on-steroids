@@ -1,14 +1,27 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-const browser = vi.hoisted(() => ({ connected: false, present: false, lastSeenAt: null as number | null }));
+const browser = vi.hoisted(() => ({ connected: false, present: false, lastSeenAt: null as number | null, incompatible: null as number | null }));
 const config = vi.hoisted(() => ({ ui: { chatBrowser: 'chrome' } }));
 vi.mock('../src/main/config.js', () => ({ getConfig: () => config }));
 const open = vi.hoisted(() => vi.fn(async (_url: string): Promise<string | null> => 'chrome'));
 const running = vi.hoisted(() => vi.fn(async (): Promise<boolean | null> => null));
-vi.mock('../src/main/bridge.js', () => ({ bridgeStatus: async () => ({ ...browser }), browserWakeConnected: () => browser.connected, startBridge: async () => true }));
+vi.mock('../src/main/bridge.js', () => ({ bridgeStatus: async () => ({ ...browser }), browserWakeConnected: () => browser.connected,
+  incompatibleExtensionProtocol: () => browser.incompatible, startBridge: async () => true }));
 vi.mock('../src/main/browser.js', () => ({ openInPreferredBrowser: open, isPreferredBrowserRunning: running }));
 vi.mock('../src/main/connection.js', () => ({ connect: vi.fn(), getStatus: vi.fn(), onStatusChange: vi.fn() }));
 import { resetBrowserStartupForTests, wakeBrowserUrl } from '../src/main/browser-startup.js';
-beforeEach(() => { resetBrowserStartupForTests(); config.ui.chatBrowser = 'chrome'; browser.connected = false; browser.present = false; browser.lastSeenAt = null; open.mockReset().mockResolvedValue('chrome'); running.mockReset().mockResolvedValue(false); });
+beforeEach(() => { resetBrowserStartupForTests(); config.ui.chatBrowser = 'chrome'; browser.connected = false; browser.present = false; browser.lastSeenAt = null; browser.incompatible = null; open.mockReset().mockResolvedValue('chrome'); running.mockReset().mockResolvedValue(false); });
+
+it('explains a stale protocol-14 worker even when the 2.1.57 manifest reports the latest version', async () => {
+  running.mockResolvedValue(true);
+  browser.present = true;
+  browser.incompatible = 14;
+  await expect(wakeBrowserUrl('https://chatgpt.com/?cos-input=held')).rejects
+    .toThrow(/protocol 14.*requires 15.*chrome:\/\/extensions/i);
+  expect(open).not.toHaveBeenCalled(); // Never activate the person's running browser.
+  browser.incompatible = null; // Extension actually reloaded and registered protocol 15.
+  await expect(wakeBrowserUrl('https://chatgpt.com/?cos-input=held', true)).resolves.toBeUndefined();
+  expect(open).not.toHaveBeenCalled();
+});
 
 it('starts the newly selected family without reusing the old attempt or overriding a connected companion', async () => {
   await wakeBrowserUrl('https://chatgpt.com/?cos-model-catalog=old');

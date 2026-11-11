@@ -14,6 +14,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.58': {
+    lead: () => t('Extension repairs and reliable sends.'),
+    highlights: [
+      { icon: 'i-retry', title: () => t('Messages reach ChatGPT'), text: () => t('An outdated extension protocol now reports a clear fix instead of leaving messages sending.') },
+      { icon: 'i-check-circle', title: () => t('Fresh recorder after updates'), text: () => t('Already-open ChatGPT tabs replace the older page helper when the extension updates.') },
+      { icon: 'i-lock', title: () => t('Your setup stays intact'), text: () => t('Themes, ECC Skills, dictation, and your existing conversations are preserved.') }
+    ]
+  },
   '2.1.57': {
     lead: () => t('Reliable model selection, literal Markdown, and safer projects.'),
     highlights: [

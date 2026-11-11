@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.1.58] — Emergency recovery for stuck sending after the 2.1.57 update
+
+- Diagnose the actual **running** browser-extension bridge protocol rather than
+  trusting a matching 2.1.57 manifest or build stamp. A stale Chrome MV3 worker
+  can still speak protocol 14 after its files have already changed to 15.
+- When a running Chrome process has a confirmed incompatible worker, show an
+  actionable queued-message error naming the protocol mismatch and how to
+  reload the extension. Never navigate or activate the person's existing
+  browser to work around an uncertain MV3 socket.
+- Increase the isolated-world recorder version to 23 together with its
+  maintenance expectation, so updating the extension repairs old recorder 22
+  scripts left in already-open ChatGPT tabs instead of accepting them as current.
+- Add regression tests for the exact stale-manifest/worker mismatch, recovery
+  after a compatible handshake, and live page-recorder reinjection.
+- Preserve the nine customized themes, ECC v2.2.3, 25 vetted Skills, eight
+  workflows, /ecc-all, dictation, all 2.1.57 PR integrations, existing profiles,
+  chats and settings. Prepare a local installer without installation or push.
+
 ## [2.1.57] — Nine reviewed open PRs and stronger local regressions
 
 - Locally integrate nine upstream PRs that were open, non-draft and mergeable

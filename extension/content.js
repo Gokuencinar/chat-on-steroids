@@ -36,7 +36,10 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 22;
+  // Bump whenever content.js changes in ways the background worker must replace
+  // on already-open ChatGPT tabs. A matching extension manifest/build does NOT
+  // guarantee that the tab's isolated-world recorder was re-injected.
+  const RECORDER_VERSION = 23;
   const recorderHandle = {
     version: RECORDER_VERSION,
     healthy: () => false,

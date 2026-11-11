@@ -3829,7 +3829,7 @@ describe('extension command delivery', () => {
     ]);
   });
 
-  it.each(['healthy', 'missing', 'loading', 'discarded', 'frozen', 'navigated'] as const)(
+  it.each(['healthy', 'stale-recorder', 'missing', 'loading', 'discarded', 'frozen', 'navigated'] as const)(
     'repairs missing recorders through maintenance without opening or reloading (%s)', async scenario => {
       const chat = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
       const fetch = vi.fn(async (input: string) => {
@@ -3845,17 +3845,25 @@ describe('extension command delivery', () => {
       const worker = loadWorker({ local: new FakeStorageArea(paired), session: new FakeStorageArea(), fetch,
         tabsQuery: async () => [tab],
         tabsGet: async () => scenario === 'navigated' ? { id: 41, url: 'https://example.com/' } : tab });
-      if (scenario === 'healthy') worker.tabsSendMessage.mockResolvedValue({ ok: true, recorderVersion: 22 });
+      if (scenario === 'healthy') worker.tabsSendMessage.mockResolvedValue({ ok: true, recorderVersion: 23 });
+      // A Chrome page may keep the healthy recorder 22 from the previous build:
+      // a manifest update alone did not replace it, so the 23 worker must.
+      if (scenario === 'stale-recorder') worker.tabsSendMessage.mockResolvedValue({ ok: true, recorderVersion: 22 });
       // Startup restoration is a separate path; exercise the later maintenance pass.
       await worker.installed('update');
       worker.scriptingExecuteScript.mockClear();
       worker.scriptingInsertCSS.mockClear();
       await worker.fireAlarm();
-      if (scenario === 'healthy' || scenario === 'missing') {
+      if (scenario === 'healthy' || scenario === 'missing' || scenario === 'stale-recorder') {
         await vi.waitFor(() => expect(worker.scriptingExecuteScript).toHaveBeenCalledWith({
           target: { tabId: 41 }, world: 'MAIN', files: ['usage.js', 'fiber.js']
         }));
-        if (scenario === 'missing') await vi.waitFor(() => expect(worker.scriptingInsertCSS).toHaveBeenCalled());
+        if (scenario === 'missing' || scenario === 'stale-recorder') {
+          await vi.waitFor(() => expect(worker.scriptingExecuteScript).toHaveBeenCalledWith({
+            target: { tabId: 41 }, files: ['content.js']
+          }));
+          await vi.waitFor(() => expect(worker.scriptingInsertCSS).toHaveBeenCalled());
+        }
       } else expect(worker.scriptingExecuteScript).not.toHaveBeenCalled();
       const calls = worker.scriptingExecuteScript.mock.calls.length;
       await worker.fireAlarm();
@@ -3898,7 +3906,7 @@ describe('extension command delivery', () => {
     const session = new FakeStorageArea();
     const worker = loadWorker({ local, session });
     worker.tabsQuery.mockResolvedValueOnce([{ id: 41 }]);
-    worker.tabsSendMessage.mockResolvedValueOnce({ ok: true, recorderVersion: 22 });
+    worker.tabsSendMessage.mockResolvedValueOnce({ ok: true, recorderVersion: 23 });
 
     await worker.installed('update');
 
@@ -4083,7 +4091,7 @@ describe('extension revival delivery', () => {
 
   const liveRecorder = async (_tabId: number, message: Record<string, unknown>) =>
     message.type === 'clf-recorder-ping'
-      ? { ok: true, recorderVersion: 22 }
+      ? { ok: true, recorderVersion: 23 }
       : { ok: true, claimed: true };
 
   it('scans before opening and routes to the oldest exact worker tab', async () => {

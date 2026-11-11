@@ -4136,5 +4136,12 @@
   "Code stays code": "코드는 코드 그대로",
   "Markdown examples keep fenced code and chart widgets literal, even inside lists and tables.": "목록과 표 안에서도 Markdown 코드와 차트 예제를 실제 위젯이 아닌 텍스트로 유지합니다.",
   "Projects and checks stay safe": "프로젝트와 테스트 보호",
-  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "프로젝트 목록을 읽지 못해도 ID를 보존하고 UI 테스트 실패 후 프로세스를 정리합니다."
+  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "프로젝트 목록을 읽지 못해도 ID를 보존하고 UI 테스트 실패 후 프로세스를 정리합니다.",
+  "Extension repairs and reliable sends.": "확장 프로그램 복구와 메시지 전송 안정성을 개선했습니다.",
+  "Messages reach ChatGPT": "ChatGPT로 메시지 전송",
+  "An outdated extension protocol now reports a clear fix instead of leaving messages sending.": "오래된 확장 프로그램 프로토콜이 발견되면 전송 중에 멈추는 대신 해결 방법을 표시합니다.",
+  "Fresh recorder after updates": "업데이트 후 새 페이지 기록기",
+  "Already-open ChatGPT tabs replace the older page helper when the extension updates.": "확장 프로그램 업데이트 시 열려 있는 ChatGPT 탭의 이전 페이지 도우미를 교체합니다.",
+  "Your setup stays intact": "기존 설정 유지",
+  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "테마, ECC Skills, 음성 입력 및 기존 대화가 보존됩니다."
 }

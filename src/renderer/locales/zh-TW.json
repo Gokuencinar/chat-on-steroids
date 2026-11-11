@@ -4136,5 +4136,12 @@
   "Code stays code": "程式碼仍是程式碼",
   "Markdown examples keep fenced code and chart widgets literal, even inside lists and tables.": "Markdown 中的程式碼和圖表範例即使位於清單或表格中仍保持為文字。",
   "Projects and checks stay safe": "專案與測試更安全",
-  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "專案目錄無法讀取時仍保留識別資訊，介面測試失敗後會清理程序。"
+  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "專案目錄無法讀取時仍保留識別資訊，介面測試失敗後會清理程序。",
+  "Extension repairs and reliable sends.": "修復擴充功能並提高訊息傳送可靠性。",
+  "Messages reach ChatGPT": "訊息順利傳送到 ChatGPT",
+  "An outdated extension protocol now reports a clear fix instead of leaving messages sending.": "偵測到舊版擴充協定時，現在會提示修復方法，而不是讓訊息一直顯示傳送中。",
+  "Fresh recorder after updates": "更新後使用新版頁面記錄器",
+  "Already-open ChatGPT tabs replace the older page helper when the extension updates.": "更新擴充功能時，已開啟的 ChatGPT 分頁會取代舊版頁面輔助程式。",
+  "Your setup stays intact": "保留現有設定",
+  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "主題、ECC Skills、語音輸入和既有對話都會保留。"
 }

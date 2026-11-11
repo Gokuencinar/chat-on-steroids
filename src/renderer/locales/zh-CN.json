@@ -4136,5 +4136,12 @@
   "Code stays code": "代码仍是代码",
   "Markdown examples keep fenced code and chart widgets literal, even inside lists and tables.": "Markdown 中的代码和图表示例即使位于列表或表格中也保持为文本。",
   "Projects and checks stay safe": "项目与测试更安全",
-  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "项目目录无法读取时仍保留标识，界面测试失败后会清理进程。"
+  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "项目目录无法读取时仍保留标识，界面测试失败后会清理进程。",
+  "Extension repairs and reliable sends.": "修复扩展程序并提高消息发送可靠性。",
+  "Messages reach ChatGPT": "消息顺利发送到 ChatGPT",
+  "An outdated extension protocol now reports a clear fix instead of leaving messages sending.": "检测到旧版扩展协议时，现在会提示修复方法，而不是让消息一直显示发送中。",
+  "Fresh recorder after updates": "更新后使用新版页面记录器",
+  "Already-open ChatGPT tabs replace the older page helper when the extension updates.": "更新扩展时，已打开的 ChatGPT 标签页会替换旧版页面辅助程序。",
+  "Your setup stays intact": "保留现有设置",
+  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "主题、ECC Skills、语音输入和已有对话均予以保留。"
 }

@@ -1,9 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { InputArgs, InputEntry } from '../src/main/session/input.js';
 const ports = vi.hoisted(() => ({ backgroundChats: false, running: false as boolean | null, connect: vi.fn(), status: { state: 'connected', detail: '' },
-  browser: { connected: false, present: false, lastSeenAt: null as number | null }, open: vi.fn(), bridge: vi.fn(), enqueue: vi.fn(), cancel: vi.fn(), note: vi.fn(), rows: [] as InputEntry[], listeners: new Set<() => void>() }));
+  browser: { connected: false, present: false, lastSeenAt: null as number | null, incompatible: null as number | null }, open: vi.fn(), bridge: vi.fn(), enqueue: vi.fn(), cancel: vi.fn(), note: vi.fn(), rows: [] as InputEntry[], listeners: new Set<() => void>() }));
 vi.mock('../src/main/connection.js', () => ({ connect: ports.connect, getStatus: () => ports.status, onStatusChange: (fn: () => void) => { ports.listeners.add(fn); return () => ports.listeners.delete(fn); } }));
-vi.mock('../src/main/bridge.js', () => ({ bridgeStatus: async () => ports.browser, browserWakeConnected: () => ports.browser.connected, startBridge: ports.bridge }));
+vi.mock('../src/main/bridge.js', () => ({ bridgeStatus: async () => ports.browser, browserWakeConnected: () => ports.browser.connected, incompatibleExtensionProtocol: () => ports.browser.incompatible, startBridge: ports.bridge }));
 vi.mock('../src/main/browser.js', () => ({ openInPreferredBrowser: ports.open, isPreferredBrowserRunning: async () => ports.running }));
 vi.mock('../src/main/config.js', () => ({ getConfig: () => ({ ui: { backgroundChats: ports.backgroundChats } }) }));
 vi.mock('../src/main/session/input.js', () => ({ enqueueInput: ports.enqueue, cancelInput: ports.cancel, noteInputStartupError: ports.note, listInputs: async () => ports.rows }));
@@ -12,7 +12,7 @@ const request: InputArgs = { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', session
 beforeEach(() => {
   vi.resetAllMocks(); resetInputStartupForTests();
   ports.rows = []; ports.listeners.clear(); ports.backgroundChats = false; ports.running = false;
-  ports.status = { state: 'connected', detail: '' }; ports.browser = { connected: false, present: false, lastSeenAt: null };
+  ports.status = { state: 'connected', detail: '' }; ports.browser = { connected: false, present: false, lastSeenAt: null, incompatible: null };
   ports.bridge.mockResolvedValue(8765); ports.open.mockResolvedValue('chrome.exe');
   ports.enqueue.mockImplementation(async (input: InputArgs): Promise<InputEntry> => {
     const row: InputEntry = { ...input, ...(input.delivery === 'tool' ? { transportIntent: 'tool' as const } : {}),
@@ -87,9 +87,9 @@ it('keeps a failed browser launch queued and opens existing targets by exact ide
   await vi.waitFor(() => expect(ports.open).toHaveBeenCalledWith('https://chatgpt.com/c/exact-conversation'));
   await vi.waitFor(() => expect(ports.note).toHaveBeenCalled());
   expect(ports.note).toHaveBeenCalledWith(request.id, expect.stringContaining('Message queued. Browser startup failed'));
-  ports.browser = { connected: true, present: true, lastSeenAt: 10 };
+  ports.browser = { connected: true, present: true, lastSeenAt: 10, incompatible: null };
   await sendDesktopInput(request); expect(ports.open).toHaveBeenCalledTimes(1);
-  ports.browser = { connected: false, present: false, lastSeenAt: 10 };
+  ports.browser = { connected: false, present: false, lastSeenAt: 10, incompatible: null };
   await sendDesktopInput(request); await vi.waitFor(() => expect(ports.open).toHaveBeenCalledTimes(2));
 });
 
@@ -105,11 +105,23 @@ it('cancels accepted input while waiting for connection without opening Chrome',
 });
 it('leaves delivery with the existing browser while its wake transport reconnects', async () => {
   ports.running = true;
-  ports.browser = { connected: false, present: true, lastSeenAt: Date.now() };
+  ports.browser = { connected: false, present: true, lastSeenAt: Date.now(), incompatible: null };
   await sendDesktopInput(request);
   expect(ports.open).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(ports.note).toHaveBeenCalled());
   expect(ports.rows[0]).toMatchObject({ state: 'queued', error: undefined });
+});
+it('shows a repairable queue error instead of silently leaving an incompatible 2.1.57 extension sending', async () => {
+  ports.running = true;
+  ports.browser = { connected: false, present: true, lastSeenAt: Date.now(), incompatible: 14 };
+  const accepted = await sendDesktopInput(request);
+  expect(accepted.state).toBe('queued');
+  await vi.waitFor(() => expect(ports.rows[0]?.error).toMatch(/protocol 14.*15.*chrome:\/\/extensions/i));
+  expect(ports.open).not.toHaveBeenCalled();
+  expect(ports.rows[0]?.state).toBe('queued'); // Never resend or consume the person's input.
+  ports.browser.incompatible = null;
+  await retryQueuedInputBrowser(request.id);
+  expect(ports.rows[0]?.error).toBeUndefined();
 });
 it('preserves background placement for a cold authored send and its explicit retry', async () => {
   ports.backgroundChats = true;

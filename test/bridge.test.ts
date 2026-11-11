@@ -16,6 +16,7 @@ import { WebSocket } from 'ws';
 import sharp from 'sharp';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APP_VERSION, BRIDGE_PROTOCOL } from '../src/main/version.js';
+import { incompatibleExtensionProtocol } from '../src/main/bridge.js';
 import { userPromptText } from '../src/shared/user-prompt.js';
 import { currentCoreInstructions } from '../src/main/mcp/instructions.js';
 import { browserControl } from '../src/main/browser-control.js';
@@ -814,6 +815,17 @@ describe('who is allowed to talk to it', () => {
       expect(changed).toHaveBeenCalledTimes(2);
       expect(await bridgeStatus()).toMatchObject({ extensionVersion: '0.0.2', present: false, paired: false });
     } finally { unsubscribe(); }
+  });
+  it('does not mistake a current manifest version for a current service-worker protocol', async () => {
+    const stale = { auth: null, extensionVersion: APP_VERSION, protocol: BRIDGE_PROTOCOL - 1 };
+    const old = await request('GET', '/hello', stale);
+    expect(old.body.compatible).toBe(false);
+    expect(incompatibleExtensionProtocol()).toBe(BRIDGE_PROTOCOL - 1);
+    // After Chrome reloads the extension, the same version reports the new
+    // worker protocol and the input-startup warning disappears.
+    const updated = await request('GET', '/hello', { ...stale, protocol: BRIDGE_PROTOCOL });
+    expect(updated.body.compatible).toBe(true);
+    expect(incompatibleExtensionProtocol()).toBeNull();
   });
 
   it('binds a loopback port only', () => {

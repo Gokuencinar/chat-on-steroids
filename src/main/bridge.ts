@@ -974,6 +974,12 @@ function inputHeldElsewhere(input: { id: string; conversationId: string | null }
 }
 
 let versionWarned = false;
+/** An older MV3 service worker can keep sending protocol 14 after Chrome has
+ * reread a 2.1.57 manifest from disk. A matching version/build is not proof of
+ * a compatible running worker. Retain the live protocol observation per browser
+ * so an authored send can explain the blocked queue instead of saying nothing. */
+const extensionProtocols = new Map<string, { protocol: number; at: number }>();
+const EXTENSION_PROTOCOL_OBSERVATION_MS = 30 * 60_000;
 /** The send-check hold (by attempt) each held message's claim was last logged for. */
 const heldClaimsLogged = new Map<string, number>();
 let latestCompanionDiagnostics: CompanionDiagnostics | null = null;
@@ -1328,6 +1334,18 @@ export function browserPresent(): boolean {
 
 /** Recent HTTP presence cannot prove that an explicit desktop send can wake Chrome now. */
 export function browserWakeConnected(): boolean { return browserWake?.connected() === true; }
+/** Only an observed, still-recent protocol mismatch can diagnose a stale worker.
+ * A suspended MV3 socket or a running Chrome process alone is not evidence. */
+export function incompatibleExtensionProtocol(now = Date.now()): number | null {
+  if (browserWakeConnected()) return null;
+  let recent: { protocol: number; at: number } | null = null;
+  for (const observation of extensionProtocols.values()) {
+    if (now - observation.at > EXTENSION_PROTOCOL_OBSERVATION_MS ||
+        observation.protocol === BRIDGE_PROTOCOL) continue;
+    if (!recent || observation.at > recent.at) recent = observation;
+  }
+  return recent?.protocol ?? null;
+}
 
 /**
  * The extension in the person's own Chrome, Edge or Brave, apart from the CoS browser's copy: Setup
@@ -1582,6 +1600,12 @@ function noteExtensionVersion(req: http.IncomingMessage): void {
   const version = req.headers['x-extension-version'];
   const protocol = extensionProtocol(req);
   const stamp = extensionBuildOf(req);
+  if (protocol !== null) {
+    const browser = browserOf(req) ?? (req.headers['x-extension-host'] === 'cos' ? 'cos' : 'unknown');
+    extensionProtocols.delete(browser);
+    extensionProtocols.set(browser, { protocol, at: Date.now() });
+    if (extensionProtocols.size > 16) extensionProtocols.delete(extensionProtocols.keys().next().value!);
+  }
   if (stamp) {
     extensionBuildSeenAt.delete(stamp);
     extensionBuildSeenAt.set(stamp, Date.now());

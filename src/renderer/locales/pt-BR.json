@@ -4304,5 +4304,12 @@
   "Code stays code": "Código continua sendo código",
   "Markdown examples keep fenced code and chart widgets literal, even inside lists and tables.": "Exemplos Markdown mantêm blocos de código e gráficos literais, inclusive em listas e tabelas.",
   "Projects and checks stay safe": "Projetos e testes protegidos",
-  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "Falhas ao ler o catálogo preservam as identidades dos projetos, e os testes de interface limpam os processos após erros."
+  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "Falhas ao ler o catálogo preservam as identidades dos projetos, e os testes de interface limpam os processos após erros.",
+  "Extension repairs and reliable sends.": "Correções na extensão e envios mais confiáveis.",
+  "Messages reach ChatGPT": "Mensagens chegam ao ChatGPT",
+  "An outdated extension protocol now reports a clear fix instead of leaving messages sending.": "Um protocolo antigo da extensão agora mostra como corrigir o problema, em vez de deixar as mensagens enviando.",
+  "Fresh recorder after updates": "Gravador atualizado após a instalação",
+  "Already-open ChatGPT tabs replace the older page helper when the extension updates.": "Abas abertas do ChatGPT substituem o auxiliar antigo quando a extensão é atualizada.",
+  "Your setup stays intact": "Suas configurações ficam intactas",
+  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "Temas, Skills ECC, ditado e conversas existentes são preservados."
 }

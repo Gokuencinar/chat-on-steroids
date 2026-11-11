@@ -4220,5 +4220,12 @@
   "Code stays code": "Kod, kod olarak kalır",
   "Markdown examples keep fenced code and chart widgets literal, even inside lists and tables.": "Markdown örnekleri kodu ve grafik işaretlerini liste ve tablolarda da düz metin olarak tutar.",
   "Projects and checks stay safe": "Projeler ve testler korunur",
-  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "Proje kataloğu okunamasa da kimlikler korunur; arayüz testleri hata sonrası süreçleri temizler."
+  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "Proje kataloğu okunamasa da kimlikler korunur; arayüz testleri hata sonrası süreçleri temizler.",
+  "Extension repairs and reliable sends.": "Uzantı onarımları ve güvenilir mesaj gönderimi.",
+  "Messages reach ChatGPT": "Mesajlar ChatGPT’ye ulaşıyor",
+  "An outdated extension protocol now reports a clear fix instead of leaving messages sending.": "Eski uzantı protokolü artık mesajları gönderiliyor durumunda bırakmak yerine çözümü gösteriyor.",
+  "Fresh recorder after updates": "Güncelleme sonrası yeni sayfa kaydedici",
+  "Already-open ChatGPT tabs replace the older page helper when the extension updates.": "Açık ChatGPT sekmeleri uzantı güncellendiğinde eski sayfa yardımcısını yeniliyor.",
+  "Your setup stays intact": "Ayarlarınız korunur",
+  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "Temalar, ECC Skills, dikte ve mevcut konuşmalarınız korunur."
 }

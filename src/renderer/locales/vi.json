@@ -4136,5 +4136,12 @@
   "Code stays code": "Mã vẫn là mã",
   "Markdown examples keep fenced code and chart widgets literal, even inside lists and tables.": "Ví dụ Markdown giữ nguyên khối mã và biểu đồ dưới dạng văn bản, kể cả trong danh sách và bảng.",
   "Projects and checks stay safe": "Bảo vệ dự án và kiểm thử",
-  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "Không mất mã định danh dự án khi không đọc được danh mục; kiểm thử giao diện dọn tiến trình sau lỗi."
+  "Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.": "Không mất mã định danh dự án khi không đọc được danh mục; kiểm thử giao diện dọn tiến trình sau lỗi.",
+  "Extension repairs and reliable sends.": "Sửa lỗi tiện ích mở rộng và gửi tin nhắn ổn định hơn.",
+  "Messages reach ChatGPT": "Tin nhắn đến được ChatGPT",
+  "An outdated extension protocol now reports a clear fix instead of leaving messages sending.": "Giao thức tiện ích cũ giờ hiển thị cách khắc phục thay vì để tin nhắn mãi ở trạng thái đang gửi.",
+  "Fresh recorder after updates": "Bộ ghi trang mới sau cập nhật",
+  "Already-open ChatGPT tabs replace the older page helper when the extension updates.": "Các thẻ ChatGPT đang mở thay thế bộ trợ giúp trang cũ khi cập nhật tiện ích.",
+  "Your setup stays intact": "Thiết lập của bạn được giữ nguyên",
+  "Themes, ECC Skills, dictation, and your existing conversations are preserved.": "Giao diện, ECC Skills, nhập giọng nói và các cuộc trò chuyện hiện có được bảo toàn."
 }
