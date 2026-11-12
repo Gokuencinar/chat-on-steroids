@@ -56,8 +56,14 @@ app.whenReady().then(async () => {
     const still=document.createElement('style'); still.id='fixture-motion-freeze'; still.textContent='*,*::before,*::after{animation:none!important;transition:none!important}'; document.head.append(still);
     window.fixtureState=state; window.fixtureReady=true;
   `;
+  // main.ts imports the Phosphor font stylesheet; resolve it from the real package
+  // root in this isolated Vite fixture, just like the other Electron UI checks.
+  const icons = path.join(root,'node_modules/@phosphor-icons/web/src');
   const server = await createServer({ configFile:false, root:path.join(root,'src/renderer'),
-    server:{host:'127.0.0.1',port:0}, plugins:[{ name:'appearance-fixture', configureServer(vite) {
+    cacheDir:path.join(output,'vite'),
+    resolve:{alias:{'@phosphor-icons/web':icons}},
+    server:{host:'127.0.0.1',port:0,hmr:false,fs:{allow:[root,fs.realpathSync(icons)]}},
+    plugins:[{ name:'appearance-fixture', configureServer(vite) {
       vite.middlewares.use('/fixture.html', async (_request,response) => {
         const source = withoutScripts(fs.readFileSync(path.join(root,'src/renderer/index.html'),'utf8')).replace('</body>', '<script type="module">'+fixture+'</script></body>');
         response.setHeader('Content-Type','text/html'); response.end(await vite.transformIndexHtml('/fixture.html',source));
