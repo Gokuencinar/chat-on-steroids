@@ -5,6 +5,18 @@ This integration adapts eight practical workflows from
 for CoS's existing managed Skills. The source is MIT licensed, copyright
 Affaan Mustafa, 2026; see `docs/licenses/ecc-LICENSE`.
 
+**Adaptación adicional en CoS 2.1.60 (2026-11-12):** se contrastaron
+los commits y PR/Issues recientes de ECC (estado de `main` `d2ef268`,
+2026-11-06), pero se conserva el catálogo auditado y fijado a v2.2.3.
+Se han actualizado los textos CoS de `/ecc-engineering-loop`, `/ecc-test-first`,
+`/ecc-verification`, `/ecc-security-review`, `/ecc-context-handoff` y la copia
+autónoma en `/ecc-all` para distinguir evidencia física de simulaciones,
+reconciliar comentarios de issues, proteger sesiones y minimizar secretos.
+El catálogo de 25 Skills originales y los 8 IDs no cambian. La instalación
+opcional sigue sin sobrescribir Skills personales ya presentes; si existen
+ediciones locales, los nuevos textos distribuidos no se aplican automáticamente
+sobre ellas. Ver `docs/worklogs/2026-11-12-ecc-upstream-adaptation.md`.
+
 ## Verified ECC skills available in CoS
 
 ECC v2.2.3 contains 293 original Skills. The upstream `pi/core` subset contains

@@ -124,6 +124,19 @@ it('returns a bounded inline data URL for supported project images and leaves ot
   expect(opaque.imageMimeType).toBeUndefined();
 });
 
+it.each([
+  ['an SVG', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>')],
+  ['an SVG with XML declaration', Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>')],
+  ['an SVG disguised behind an implausible AVIF box', Buffer.concat([Buffer.from([0x7f, 0xff, 0xff, 0xff]), Buffer.from('ftypavif'), Buffer.from('<svg width="8" height="8" xmlns="http://www.w3.org/2000/svg"/>')])]
+])('never rasterizes %s even when named .png', async (_kind, bytes) => {
+  const file = path.join(approved, 'project', 'disguised.png');
+  await fs.writeFile(file, bytes);
+  const project = await addProject(path.dirname(file));
+  const preview = await previewProjectFile(project.id, 'disguised.png');
+  expect(preview.imageDataUrl).toBeUndefined();
+  expect(preview.note).toMatch(/preview unavailable/i);
+});
+
 it('returns bounded PDF bytes for the in-app viewer and rejects misleading .pdf files', async () => {
   const projectPath = path.join(approved, 'project');
   const pdf = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n');

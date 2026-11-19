@@ -14,6 +14,32 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.62': {
+    lead: () => t('Reliable first sends, redesigned Settings, smarter Skills, and safer recording storage.'),
+    highlights: [
+      { icon: 'i-check-circle', title: () => t('Cold first sends fixed'), text: () => t('Cold tabs wait for the plugin mention menu and retry safely instead of leaving the first message as a draft.') },
+      { icon: 'i-gear', title: () => t('Clearer Settings and Review'), text: () => t('Redesigned Settings with search, recorded chat edits in Review, and one-click recording storage cleanup.') },
+      { icon: 'i-skill', title: () => t('Better Skills management'), text: () => t('Toggle managed Skills on or off, open local Skill folders, and import larger GitHub Skills with optional token auth.') },
+      { icon: 'i-lock', title: () => t('Your setup stays intact'), text: () => t('Themes, ECC Skills, dictation, and your existing conversations are preserved.') }
+    ]
+  },
+  '2.1.61': {
+    lead: () => t('Reliable model selection, literal Markdown, and safer projects.'),
+    highlights: [
+      { icon: 'i-lock', title: () => t('Projects and checks stay safe'), text: () => t('Unreadable project catalogs preserve identities, and desktop UI tests clean up after failures.') },
+      { icon: 'i-retry', title: () => t('More dependable recovery'), text: () => t('Long chats recover better, and drafts left by a previous attempt are handled safely.') },
+      { icon: 'i-file-text', title: () => t('Code stays code'), text: () => t('Markdown examples keep fenced code and chart widgets literal, even inside lists and tables.') },
+      { icon: 'i-check-circle', title: () => t('Your setup stays intact'), text: () => t('Themes, ECC Skills, dictation, and your existing conversations are preserved.') }
+    ]
+  },
+  '2.1.60': {
+    lead: () => t('Conversations stay open when work continues.'),
+    highlights: [
+      { icon: 'i-lock', title: () => t('Protected resumed chats'), text: () => t('A Compact & Resume destination is never closed as an idle app-owned tab.') },
+      { icon: 'i-retry', title: () => t('No stale browser state'), text: () => t('Recent tool activity and older navigation reports cannot replace newer work evidence.') },
+      { icon: 'i-check-circle', title: () => t('Your setup stays intact'), text: () => t('Themes, ECC Skills, dictation, and your existing conversations are preserved.') }
+    ]
+  },
   '2.1.59': {
     lead: () => t('Queued messages can locate their chat again.'),
     highlights: [

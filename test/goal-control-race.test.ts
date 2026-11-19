@@ -82,6 +82,154 @@ it('withholds switch send authority and published snapshots until the actual ren
   expect((await storedControls()).switches).toContainEqual(expect.objectContaining({ conversationId: SOURCE, enabled: true }));
 });
 
+it('keeps a second reply accepted while an earlier reply save fails', async () => {
+  const gate = delayedWrite(goal.GOAL_REPLIES_STATE, true);
+  const first = observe(goal.acceptGoalReplyNow({ conversationId: SOURCE, sessionId: 'session-a',
+    replyId: 'reply-a', turnId: 'turn-a', eventSeq: 1, blocked: true, handledOnly: true }));
+  await gate.entered;
+  const second = observe(goal.acceptGoalReplyNow({ conversationId: TARGET, sessionId: 'session-b',
+    replyId: 'reply-b', turnId: 'turn-b', eventSeq: 1, blocked: true, handledOnly: true }));
+  gate.release();
+  expect((await first).error).toBeInstanceOf(Error);
+  expect((await second).error).toBeUndefined();
+  expect(goal.snapshotGoalReplies().replies).toEqual([
+    expect.objectContaining({ conversationId: TARGET, replyId: 'reply-b' })
+  ]);
+  const saved = await readDurable<import('../src/main/goal.js').GoalRepliesSnapshot>(goal.GOAL_REPLIES_STATE);
+  expect(saved?.replies).toEqual([expect.objectContaining({ conversationId: TARGET, replyId: 'reply-b' })]);
+});
+
+it.each(['clear', 'move', 'restore'])('repairs durable Goal acceptance after synchronous %s during rename', async change => {
+  const previous = { conversationId: SOURCE, sessionId: 'session-a', replyId: 'old-reply', turnId: 'old-turn',
+    eventSeq: 1, acceptedAt: Date.now(), state: 'handled' as const };
+  goal.restoreGoalReplies({ version: 1, savedAt: Date.now(), replies: [previous] });
+  await writeDurableNow(goal.GOAL_REPLIES_STATE, goal.snapshotGoalReplies());
+  const gate = delayedWrite(goal.GOAL_REPLIES_STATE);
+  const acceptance = observe(goal.acceptGoalReplyNow({ conversationId: SOURCE, sessionId: 'session-a',
+    replyId: 'new-reply', turnId: 'new-turn', eventSeq: 2, blocked: true, handledOnly: true }));
+  await gate.entered;
+  const expected = change === 'clear' ? [] : change === 'move'
+    ? [{ ...previous, conversationId: TARGET }] : [{ ...previous, replyId: 'restored-reply' }];
+  goal.restoreGoalReplies({ version: 1, savedAt: Date.now(), replies: expected });
+  gate.release();
+  expect((await acceptance).error).toBeUndefined();
+  expect(goal.snapshotGoalReplies().replies).toEqual(expected);
+  // The async mutation is settled: disk must already reflect the accepted synchronous owner,
+  // with no debounced repair window that a crash can preserve.
+  expect((await readDurable<import('../src/main/goal.js').GoalRepliesSnapshot>(goal.GOAL_REPLIES_STATE))?.replies)
+    .toEqual(expected);
+  await flushDurable();
+  const persisted = await readDurable<import('../src/main/goal.js').GoalRepliesSnapshot>(goal.GOAL_REPLIES_STATE);
+  goal.restoreGoalReplies(persisted);
+  expect(goal.snapshotGoalReplies().replies).toEqual(expected);
+});
+
+it('keeps pickup attempts unpublished until their rename and serializes a second reservation', async () => {
+  const now = Date.now();
+  goal.restoreGoalReplies({ version: 1, savedAt: now, replies: [{ conversationId: SOURCE,
+    sessionId: 'session-a', replyId: 'reply-a', turnId: 'turn-a', eventSeq: 1, acceptedAt: now, state: 'pending' }] });
+  await writeDurableNow(goal.GOAL_REPLIES_STATE, goal.snapshotGoalReplies());
+  const gate = delayedWrite(goal.GOAL_REPLIES_STATE);
+  const first = observe(goal.recordGoalPickupAttemptNow(SOURCE, 'reply-a', now, now + 500, 0));
+  await gate.entered;
+  const duplicate = observe(goal.recordGoalPickupAttemptNow(SOURCE, 'reply-a', now + 100, now + 600, 0));
+  expect(goal.goalPendingReplyFor(SOURCE)?.pickupAttempts).toBeUndefined();
+  expect((await readDurable<import('../src/main/goal.js').GoalRepliesSnapshot>(goal.GOAL_REPLIES_STATE))?.replies[0]?.pickupAttempts)
+    .toBeUndefined();
+  gate.release();
+  expect((await first).value).toMatchObject({ attempts: 1, nextAt: now + 500 });
+  expect((await duplicate).value).toBeNull();
+  expect(goal.goalPendingReplyFor(SOURCE)).toMatchObject({ pickupAttempts: 1, pickupNextAt: now + 500 });
+});
+
+it('does not publish a recovery sync whose durable rename is rejected', async () => {
+  const now = Date.now();
+  goal.restoreGoalReplies({ version: 1, savedAt: now, replies: [{ conversationId: SOURCE,
+    sessionId: 'session-a', replyId: 'reply-a', turnId: 'turn-a', eventSeq: 1, acceptedAt: now, state: 'pending' }] });
+  await writeDurableNow(goal.GOAL_REPLIES_STATE, goal.snapshotGoalReplies());
+  const gate = delayedWrite(goal.GOAL_REPLIES_STATE, true);
+  const sync = observe(goal.syncGoalPickupRecoveryNow(SOURCE, 'reply-a', { attempts: 3, nextAt: now + 1000 }));
+  await gate.entered;
+  expect(goal.goalPendingReplyFor(SOURCE)?.pickupAttempts).toBeUndefined();
+  gate.release();
+  expect((await sync).error).toBeInstanceOf(Error);
+  expect(goal.goalPendingReplyFor(SOURCE)?.pickupAttempts).toBeUndefined();
+  await flushDurable();
+  expect((await readDurable<import('../src/main/goal.js').GoalRepliesSnapshot>(goal.GOAL_REPLIES_STATE))?.replies[0]?.pickupAttempts)
+    .toBeUndefined();
+});
+
+it('does not publish a deactivation before its rename or withdraw another chat on failure', async () => {
+  const now = Date.now();
+  goal.restoreGoalReplies({ version: 1, savedAt: now, replies: [{ conversationId: SOURCE,
+    sessionId: 'session-a', replyId: 'reply-a', turnId: 'turn-a', eventSeq: 1, acceptedAt: now, state: 'pending' }] });
+  await writeDurableNow(goal.GOAL_REPLIES_STATE, goal.snapshotGoalReplies());
+  const gate = delayedWrite(goal.GOAL_REPLIES_STATE, true);
+  const deactivate = observe(goal.setGoalReplyActiveNow(SOURCE, false));
+  await gate.entered;
+  expect(goal.goalPendingReplyFor(SOURCE)?.replyId).toBe('reply-a');
+  const neighbor = observe(goal.acceptGoalReplyNow({ conversationId: TARGET, sessionId: 'session-b',
+    replyId: 'reply-b', turnId: 'turn-b', eventSeq: 1, blocked: true, handledOnly: true }));
+  gate.release();
+  expect((await deactivate).error).toBeInstanceOf(Error);
+  expect((await neighbor).error).toBeUndefined();
+  expect(goal.goalPendingReplyFor(SOURCE)?.replyId).toBe('reply-a');
+  expect(goal.snapshotGoalReplies().replies).toContainEqual(expect.objectContaining({ conversationId: TARGET, replyId: 'reply-b' }));
+});
+
+it('does not publish a silence deferral until its durable rename succeeds', async () => {
+  const now = Date.now();
+  goal.restoreGoalReplies({ version: 1, savedAt: now, replies: [{ conversationId: SOURCE,
+    sessionId: 'session-a', replyId: 'reply-a', turnId: 'turn-a', eventSeq: 1, acceptedAt: now, state: 'pending' }] });
+  await writeDurableNow(goal.GOAL_REPLIES_STATE, goal.snapshotGoalReplies());
+  const gate = delayedWrite(goal.GOAL_REPLIES_STATE, true);
+  const deferred = observe(goal.deferSilenceGoalReplyNow(SOURCE, 'turn-a', now + 120_000));
+  await gate.entered;
+  expect(goal.goalPendingReplyFor(SOURCE)?.listenUntil).toBeUndefined();
+  gate.release();
+  expect((await deferred).error).toBeInstanceOf(Error);
+  expect(goal.goalPendingReplyFor(SOURCE)?.listenUntil).toBeUndefined();
+});
+
+it('never spends an uncommitted recovery Stop claim after a rejected rename', async () => {
+  await goal.setGoalSwitchNow(SOURCE, 'goal', true);
+  const now = Date.now();
+  goal.restoreGoalReplies({ version: 1, savedAt: now, replies: [{ conversationId: SOURCE,
+    sessionId: 'session-a', replyId: 'reply-a', turnId: 'turn-a', eventSeq: 1, acceptedAt: now,
+    listenUntil: now - 1000, state: 'pending' }] });
+  await writeDurableNow(goal.GOAL_REPLIES_STATE, goal.snapshotGoalReplies());
+  const gate = delayedWrite(goal.GOAL_REPLIES_STATE, true);
+  const claim = observe(goal.claimGoalRecoveryStopNow(SOURCE, 'reply-a', now));
+  await gate.entered;
+  expect(goal.snapshotGoalReplies().replies[0]?.recoveryStopClaimed).toBeUndefined();
+  gate.release();
+  expect((await claim).error).toBeInstanceOf(Error);
+  expect(goal.snapshotGoalReplies().replies[0]?.recoveryStopClaimed).toBeUndefined();
+  expect(await goal.claimGoalRecoveryStopNow(SOURCE, 'reply-a', now)).toBe(true);
+});
+
+it('holds a retired fabricated silence tombstone until its deletion is durable', async () => {
+  const now = Date.now();
+  goal.restoreGoalReplies({ version: 1, savedAt: now, replies: [{ conversationId: SOURCE,
+    sessionId: 'session-a', replyId: 'silence:turn-a', turnId: 'g-silence-a', eventSeq: 1,
+    acceptedAt: now, state: 'pending' }] });
+  await writeDurableNow(goal.GOAL_REPLIES_STATE, goal.snapshotGoalReplies());
+  const gate = faultGate(), rename = fs.rename.bind(fs);
+  releaseWrites.push(gate.release);
+  let writes = 0;
+  vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (path.basename(String(to)) === `${goal.GOAL_REPLIES_STATE}.json` && ++writes === 2) await gate.hold();
+    return rename(from, to);
+  });
+  const withdraw = observe(goal.withdrawSilenceGoalReplyNow(SOURCE, 'silence:turn-a'));
+  await gate.entered;
+  expect(goal.goalPendingReplyFor(SOURCE)).toBeNull();
+  expect(goal.snapshotGoalReplies().replies).toContainEqual(expect.objectContaining({ conversationId: SOURCE, state: 'handled' }));
+  gate.release();
+  expect((await withdraw).error).toBeUndefined();
+  expect(goal.snapshotGoalReplies().replies).toEqual([]);
+});
+
 it('withholds objective-based activation until its actual rename succeeds', async () => {
   const gate = delayedWrite(goal.GOAL_OBJECTIVES_STATE);
   const save = observe(goal.setGoalObjectiveNow(SOURCE, 'Finish the accepted task'));

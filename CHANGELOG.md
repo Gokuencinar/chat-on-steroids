@@ -1,5 +1,73 @@
 # Changelog
 
+## [2.1.62] — Cold first-send fix, upstream parity, and Skills/Settings upgrades
+
+- Fix the cold-tab first-send bug per session where the initial message stayed unsent in ChatGPT's composer draft:
+  - Delay `sendAttempted = true` until `onClick` at the moment `control.click()` actually fires, rather than prematurely inside `beforeSend` (`extension/content.js`).
+  - Wait for transient post-mention Send button re-enabling after `addAppMention` within `acceptanceTimeoutMs` without re-authorizing, abort `settleMention` immediately when the editor disconnects/remounts, and recognize redrawn `[data-prompt-link-href]` mention chips during cleanup (`extension/chatgpt-dom.js`).
+  - Match `composerAuthoredText()` in `ownResidue`, `insertPrompt(..., replace)`, and `SEND_NOT_TAKEN` comparisons so a stuck app draft carrying our Core mention chip cleanly withdraws/replaces without risking edited human drafts; retain strict anti-duplicate blocks on clicked/unconfirmed sends while allowing one retry on `SEND_WITHDRAWN` for non-branch manual openings (`src/main/session/input.ts`).
+  - Bump Chrome extension isolated-world recorder version from `23` to `24` (protocol stays `15`) so already-open tabs replace stale `2.1.61` scripts on reload/update.
+- Reach full parity with all 22 official `upstream/main` commits post-`v2.1.53` (`#2166`, `#2154`, `#2155`, `#2186`, `#2196`, `#2215`, `#2218`, `#2216`, `#2217`, `#2187`, `#2203`, `#2191`, `#2194`, `#2176`, `#2185`, `#2190`, `#2142`, `#2173`, `#2206`, `#2165`, `#2189`, `#2193`, `#2195`, `#2199`, `#2209`, `#2210`, `#2181`, `#2169`):
+  - Coalesced activity wake (`#2209`, `#2210`), remote MCP reconnect (`#2206`), final answer settlement & nested images (`#2215`, `#2196`), per-chat recording quota & draft attachment retention (`#2199`, `#2176`, `#2165`), worker revival & automatic turn-rotation boundary (`#2191`, `#2194`), Goal/Loop/Compact & Resume recovery fixes (`#2189`, `#2193`, `#2195`), model/effort verification & picker guards (`#2142`, `#2173`), Project-home & streaming steer projection fixes (`#2190`, `#2185`, `#2186`), fast incremental session list updates (`#2203`), recorded chat edits in Review (`#2181`), and redesigned Settings with search & dedicated subpages (`#2169`, preserving fork `ecc`/`scheduled` tabs and horizontal overflow UI checks).
+- Port safe open/draft upstream PRs with targeted tests:
+  - Open PR `#2200`: Free storage dialog and per-chat 192 MiB `session-images`/`session-texts` cleanup with replay prevention (`retiredTextAssetIds`).
+  - Draft PR `#2202`: collapse consecutive unattributed MCP text blocks in `src/main/mcp/kernel.ts`.
+  - Draft PR `#2219` (+ CodeQL `js/path-injection` fix): commit-pinned `raw.githubusercontent.com` imports in `stageSkill` hardened with `safeName` and `path.resolve`/`path.relative` containment checks while retaining `downloadBlob` for `linkGitHubSkill`.
+  - Draft PR `#2220`: optional encrypted GitHub token for `api.github.com` requests in Settings → Skills (never sent to `raw.githubusercontent.com`).
+  - Draft PR `#2221`: enable/disable managed Skills cleanly and open local Skill folders without touching ECC `v2.2.3` guarantees.
+- Confirm existing local parity for `#2183` (Temporary Chat protection) and `#2170` (`verify-ui` stream assertions); keep draft PR `#2188` (ChatGPT Web sidebar DOM title mutation) deferred to protect P0 stability.
+- Preserve all nine fork appearances, Windows dictation safeguards, Cyberpunk attachment menu, all twelve locales, pinned ECC `v2.2.3` workflows and 25 vetted Skills, `removal.ts` deletion fence, and fork updater. Local Windows x64 RC only; live Chrome + ChatGPT Web cold-tab verification remains explicit and separate.
+
+## [2.1.61] — Official 2.1.53 compatibility and safer chat recovery
+
+- Review official CoS stable v2.1.53 (2026-11-13), its 138 commits since v2.1.52, and the recently opened PR/issues without overwriting the customized v2.1.60 fixes or user-owned data.
+- Safeguard temporary ChatGPT conversations: recovery never reloads a tab whose current or pending URL advertises `temporary-chat=true` (upstream PR #2183, pending upstream review).
+- Refuse raster previews when a file merely has an image extension but lacks a valid raster signature; an SVG renamed `.png` is never passed to libvips (merged upstream #2160).
+- Clarify that CoS workers are separate ChatGPT conversations, not ChatGPT-native in-conversation subagents (PR #2182, issue #2177), and point cross-computer NoChat callers to the Core that owns that browser (#2174).
+- Prevent accepted Goal replies from resurrecting after a concurrent clear/move/restore during a durable rename; coordinate synchronous changes with a corrective persisted snapshot. Three new fault-gated races pass after failing before the fix.
+- Fence session deletion against concurrent queued-input admission, and retire an unbound pending desktop opening before the session is removed. New IPC interleaving regressions fail before and pass after.
+- Restore official v2.1.53 extension fixes: locale-independent Send controls while ChatGPT is generating, cold model-picker opening with bounded re-acquisition, correct continuation ownership on remount, and long-turn Fiber interim/final handling without dropping a completed answer.
+- Retain existing official 2.1.53 repairs already in this fork: safe SSH writes, Markdown/HTML export, project-catalog preservation, browser compaction and Goal recovery. Port remaining compatible regression fixes with explicit tests, rather than wholesale replacing the customized extension, renderer and Goal code.
+- Keep all nine themes, dictation, optional ECC v2.2.3 skills/workflows, personalized Skills, saved conversations, and prior Git changes. Windows x64 build candidate only; no automatic installation, push or public release.
+
+## [2.1.60] — Protect resumed chats and document ownership
+
+- Protect the destination of a committed Compact & Resume from automatic idle-tab
+  cleanup even when its durable session still carries its original Desktop origin
+  and the prime agent's fleet follows the chat. The superseded source retains
+  separate cleanup eligibility.
+- Prevent an older completed-turn receipt from declaring an app-owned chat idle
+  after a newer attributed tool call without a corresponding observed turn start.
+  This fails closed instead of retiring a page that may still be working.
+- Reject stale same-document navigation registrations in the Chrome extension;
+  they must not reduce the saved navigation epoch and reopen the path to old IPC.
+- Serialize and stage the durable acceptance and pickup of Goal replies. A rejected
+  write can no longer roll back an unrelated conversation's newer accepted reply,
+  and an in-flight pickup does not appear committed before its rename succeeds.
+- Extend staged reply-ledger updates to explicit Goal On/Off, silence deferral,
+  recovery Stop claims and fabricated-silence withdrawal. All four had deterministic
+  failed-before-fix races that now pass; synchronous legacy mutations remain reviewable.
+- Integrate upstream #2162 locally: clear only the app's previously fingerprinted
+  Project-home first message/Compact & Resume residue, including the installed
+  connector mention, without touching someone's edited drafts (#2159).
+- Integrate proposed upstream #2168 locally: app-delivered Goal/Continue questions
+  that fail before their own tool call can recover in chats with prior exactly
+  attributed work; native user questions and other chats remain protected (#2163).
+- Integrate focused upstream #2170 UI checker repair: detect split assertion and
+  unhandled-rejection markers in stdout/stderr without false cross-stream matches.
+- Restore the Scheduled sidebar entry and its click handler, two missing icon
+  glyphs, appearance preview line spacing, and CSV overwrite texts in all twelve
+  locales; align the Move to project test with the existing Add folder action.
+- Add failing-before-fix regressions for each case and retain all existing ECC
+  workflows, reviewed Skills, appearances, dictation, local sessions and profiles.
+- Refresh five CoS-native ECC workflow texts and the self-contained `/ecc-all`
+  orchestrator after auditing ECC commits, PRs and security/session issues.
+  Reconcile issue-body claims with evidence, preserve session history, minimize
+  logged secret values and distinguish host/build/package/device proof for tweaks.
+  Keep the 25 vetted upstream v2.2.3 Skills pinned; no external runtime hooks.
+- Windows x64 local build candidate only; no installation, Git push or public
+  release is implied. End-to-end browser and unattended running-app proof remain separate.
+
 ## [2.1.59] — Restore queued messages behind orphaned ChatGPT turns
 
 - Fix a separately verified stuck-Sending issue **after** the 2.1.58 extension

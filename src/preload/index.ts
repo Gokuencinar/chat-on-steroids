@@ -20,7 +20,7 @@ import type { SkillSummary, ManagedSkill, GitHubSkillUpdateCheck, SkillLibrary, 
 import type { EccMemoryKind, EccMemoryEntry, EccMemorySummary, EccMemorySave } from '../shared/ecc-memory.js';
 import type { EccSecurityAudit } from '../shared/ecc-security.js';
 import type { EccLearningInstinct, EccLearningStatus, EccLearningProposal, EccLearningPromotionCandidate, EccLearningCorrection, EccLearningReceipt } from '../shared/ecc-learning.js';
-import type { RunningToolActivity, SessionBookmark, SessionChange, SessionSearchReply, SessionSearchLocation, ToolEditReview } from '../shared/session.js';
+import type { RunningToolActivity, SessionBookmark, SessionChange, SessionSearchReply, SessionSearchLocation, ChatEdits, ToolEditReview } from '../shared/session.js';
 import type { TurnTrace } from '../shared/turn-trace.js';
 import type { AgentOutputEvent, RunningExecProcess } from '../shared/background-exec.js';
 import type { PluginSnapshot, PluginInstallRequest, PluginConfigPatch } from '../shared/plugins.js';
@@ -170,6 +170,7 @@ const api = {
     ipcRenderer.on('plugins:changed', wrapped);
     return () => ipcRenderer.removeListener('plugins:changed', wrapped);
   },
+  retainDraftAttachments: (ids: string[]) => call<void>('sessions:retainDraftAttachments', { ids }),
   chooseFiles: () => call<InputAttachment[]>('sessions:files'),
   chatGroups: () => call<ChatGroupsState>('chatGroups:get'),
   createChatGroup: (projectId: string, name: string) => call<{ group: ChatGroup; state: ChatGroupsState }>('chatGroups:create', { projectId, name }),
@@ -257,10 +258,15 @@ const api = {
   eccLearningPromotionCandidates: (projectIds: string[]) =>
     call<EccLearningPromotionCandidate[]>('ecc:learningPromotionCandidates', { projectIds }),
   listManagedSkills: () => call<ManagedSkill[]>('skills:managed'),
+  skillsSetEnabled: (id: string, enabled: boolean) => call<ManagedSkill[]>('skills:setEnabled', { id, enabled }),
+  skillsOpenFolder: (id: string) => call<boolean>('skills:openFolder', { id }),
   listRecommendedSkills: () => call<Array<{ id: string; name: string; description: string; installed: boolean; members?: string[] }>>('skills:recommended'),
   installRecommendedSkill: (id: string) => call<ManagedSkill[]>('skills:installRecommended', { id }),
   skillsImport: (kind: 'folder' | 'file') => call<ManagedSkill[] | null>('skills:import', { kind }),
   skillsImportGithub: (url: string) => call<ManagedSkill[]>('skills:githubImport', { url }),
+  skillsGithubAuthStatus: () => call<{ stored: boolean; available: boolean }>('skills:githubAuthStatus'),
+  skillsGithubAuthSet: (token: string) => call<{ stored: boolean; available: boolean }>('skills:githubAuthSet', { token }),
+  skillsGithubAuthRemove: () => call<{ stored: boolean; available: boolean }>('skills:githubAuthRemove'),
   skillsLinkGithub: (id: string, url: string) => call<ManagedSkill[]>('skills:githubLink', { id, url }),
   skillsCheckGithub: (id: string) => call<GitHubSkillUpdateCheck[]>('skills:githubCheck', { id }),
   skillsUpdateGithub: (id: string) => call<{ status: 'current' | 'updated'; skills: ManagedSkill[]; warning?: string }>('skills:githubUpdate', { id }),
@@ -417,8 +423,9 @@ const api = {
   }),
   restoreCheckpoint: (projectId: string, checkpointId: string, paths: string[] | null, expectedRevision: string) =>
     call<CheckpointRestoreResult>('checkpoints:restore', { projectId, checkpointId, paths, expectedRevision }),
-  getToolEditReview: (sessionId: string, callId: string, changeIndex: number) =>
-    call<ToolEditReview | null>('sessions:toolEditReview', { sessionId, callId, changeIndex }),
+  getChatEdits: (id: string, projectId: string) => call<ChatEdits | null>('sessions:chatEdits', { id, projectId }),
+  getToolEditReview: (sessionId: string, callId: string, changeIndex: number, projectId?: string) =>
+    call<ToolEditReview | null>('sessions:toolEditReview', { sessionId, callId, changeIndex, ...(projectId ? { projectId } : {}) }),
   /** #1827: what one answer changed, per file, read from the turn's first event (`from`, a sequence number) on. */
   turnChanges: (sessionId: string, turnId: string, from: number) => call<{ changes: TurnFileChange[]; total: number }>('sessions:turnChanges', { sessionId, turnId, from }),
   turnFileDiff: (sessionId: string, turnId: string, from: number, path: string) => call<{ before: string; after: string } | null>('sessions:turnFileDiff', { sessionId, turnId, from, path }),
@@ -428,8 +435,9 @@ const api = {
     return () => ipcRenderer.removeListener('projectGit:changed', wrapped);
   },
   getSessionImage: (id: string, assetId: string) => call<string | null>('sessions:image', { id, assetId }),
-  getImageStorage: () => call<ImageStorageInfo>('sessions:imageStorage'),
-  clearImageStorage: (mode: ImageStorageClearMode) => call<ImageStorageClearResult>('sessions:clearImageStorage', { mode }),
+  getImageStorage: (id?: string) => call<ImageStorageInfo>('sessions:imageStorage', id ? { id } : undefined),
+  clearImageStorage: (mode: ImageStorageClearMode, id?: string) =>
+    call<ImageStorageClearResult>('sessions:clearImageStorage', id ? { mode, id } : { mode }),
     getSession: (id: string, options?: { from?: number; before?: number; after?: number; limit?: number; actions?: boolean }) =>
     call<SessionDetail>('sessions:events', { id, ...options }),
   stopSessionTurn: (id: string, expectedTurnId: string, expectedConversationId?: string | null) =>

@@ -29,7 +29,7 @@ app.whenReady().then(async () => {
     });
     const state = {config,hasApiKey:false,hasGoalKey:false,resolvedBinary:null,
       status:{state:'disconnected',surfaces:[]},bridge:{running:false,paired:false,present:false},
-      update:{current:params.get('version')||'2.1.59',latest:null,stage:'idle'}};
+      update:{current:params.get('version')||'2.1.62',latest:null,stage:'idle'}};
     const ok=data=>Promise.resolve({ok:true,data});
     window.seenCalls=0; window.openedLinks=[];
     window.api=new Proxy({getState:()=>ok(state),getLog:()=>ok([]),listProjects:()=>ok([]),
@@ -229,6 +229,45 @@ app.whenReady().then(async () => {
     assert.deepEqual(release259.titles,['Safe chat recovery','No duplicate sends','Your setup stays intact']);
     await js(`document.getElementById('whatsNewNotes').click()`);
     assert.deepEqual(await js('window.openedLinks'),['https://github.com/Gokuencinar/chat-on-steroids/releases/tag/v2.1.59']);
+
+    await open('lang=en&seen=2.1.59&version=2.1.60');
+    await until(`document.getElementById('whatsNewDialog').open`);
+    const release260=await js(`(() => ({
+      version:document.getElementById('whatsNewVersion').textContent,
+      lead:document.getElementById('whatsNewLead').textContent,
+      titles:[...document.querySelectorAll('#whatsNewList b')].map(node=>node.textContent)
+    }))()`);
+    assert.equal(release260.version,'Version 2.1.60');
+    assert.equal(release260.lead,'Conversations stay open when work continues.');
+    assert.deepEqual(release260.titles,['Protected resumed chats','No stale browser state','Your setup stays intact']);
+    await js(`document.getElementById('whatsNewNotes').click()`);
+    assert.deepEqual(await js('window.openedLinks'),['https://github.com/Gokuencinar/chat-on-steroids/releases/tag/v2.1.60']);
+
+    await open('lang=en&seen=2.1.60&version=2.1.61');
+    await until(`document.getElementById('whatsNewDialog').open`);
+    const release261=await js(`(() => ({
+      version:document.getElementById('whatsNewVersion').textContent,
+      lead:document.getElementById('whatsNewLead').textContent,
+      titles:[...document.querySelectorAll('#whatsNewList b')].map(node=>node.textContent)
+    }))()`);
+    assert.equal(release261.version,'Version 2.1.61');
+    assert.equal(release261.lead,'Reliable model selection, literal Markdown, and safer projects.');
+    assert.deepEqual(release261.titles,['Projects and checks stay safe','More dependable recovery','Code stays code','Your setup stays intact']);
+    await js(`document.getElementById('whatsNewNotes').click()`);
+    assert.deepEqual(await js('window.openedLinks'),['https://github.com/Gokuencinar/chat-on-steroids/releases/tag/v2.1.61']);
+
+    await open('lang=en&seen=2.1.61&version=2.1.62');
+    await until(`document.getElementById('whatsNewDialog').open`);
+    const release262=await js(`(() => ({
+      version:document.getElementById('whatsNewVersion').textContent,
+      lead:document.getElementById('whatsNewLead').textContent,
+      titles:[...document.querySelectorAll('#whatsNewList b')].map(node=>node.textContent)
+    }))()`);
+    assert.equal(release262.version,'Version 2.1.62');
+    assert.equal(release262.lead,'Reliable first sends, redesigned Settings, smarter Skills, and safer recording storage.');
+    assert.deepEqual(release262.titles,['Cold first sends fixed','Clearer Settings and Review','Better Skills management','Your setup stays intact']);
+    await js(`document.getElementById('whatsNewNotes').click()`);
+    assert.deepEqual(await js('window.openedLinks'),['https://github.com/Gokuencinar/chat-on-steroids/releases/tag/v2.1.62']);
 
     // Escape dismisses it the same way.
     await open('seen=2.1.40&version=2.1.41');

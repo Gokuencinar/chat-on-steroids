@@ -106,3 +106,42 @@ it('keeps the check’s unhandled-rejection diagnostic even when it exits zero',
   child.emit('close', 0, null);
   expect((await pending).code).toBe('unhandled rejection');
 });
+
+it.each(['stdout', 'stderr'] as const)('detects a split fixture-failure marker on %s', async stream => {
+  const child = fakeChild();
+  const pending = start();
+  child[stream].write('diagnostic: COS_QA_TEST_');
+  child[stream].write('FAILED: assertion failed\n');
+  child.emit('close', 0, null);
+  expect((await pending).code).toBe('fixture assertion failed');
+});
+
+it('never joins unrelated stdout/stderr into a false failure marker', async () => {
+  const child = fakeChild();
+  const pending = start();
+  child.stdout.write('COS_QA_TEST_');
+  child.stderr.write('FAILED:');
+  child.emit('close', 0, null);
+  expect((await pending).code).toBe(0);
+});
+
+it.each((['stdout', 'stderr'] as const).flatMap(stream =>
+  [19, 20, 21, 22, 23, 24].map(splitAt => ({ stream, splitAt }))
+))('detects UnhandledPromiseRejection split at $splitAt on $stream', async ({ stream, splitAt }) => {
+  const child = fakeChild();
+  const pending = start();
+  const marker = 'UnhandledPromiseRejection';
+  child[stream].write(marker.slice(0, splitAt));
+  child[stream].write(marker.slice(splitAt) + ': isolated fixture');
+  child.emit('close', 0, null);
+  expect((await pending).code).toBe('unhandled rejection');
+});
+
+it('never joins an unhandled-rejection marker across stdout and stderr', async () => {
+  const child = fakeChild();
+  const pending = start();
+  child.stdout.write('UnhandledPromiseRej');
+  child.stderr.write('ection');
+  child.emit('close', 0, null);
+  expect((await pending).code).toBe(0);
+});

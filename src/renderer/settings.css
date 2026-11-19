@@ -45,7 +45,7 @@
 .appearance-preview-sidebar .brand-icon { flex: 0 0 auto; margin-bottom: 6px; color: var(--accent); filter: drop-shadow(0 0 5px var(--accent-wash)); }
 .appearance-preview-sidebar span { display: block; flex: 0 0 auto; height: 7px; width: 75%; border-radius: 4px; background: var(--soft); opacity: .42; }
 .appearance-preview-sidebar .is-selected { display: block; width: calc(100% + 6px); height: 28px; margin: 0 -5px; border: 1px solid var(--accent-edge); border-left: 3px solid var(--accent-fill); border-radius: var(--r-sm); background: var(--accent-wash); box-shadow: inset 0 1px color-mix(in srgb, var(--accent-fill) 14%, transparent); opacity: 1; }
-.appearance-preview-chat { position: relative; display: flex; flex-direction: column; gap: 16px; min-width: 0; padding: 24px clamp(15px, 2.5vw, 33px) 20px; font-size: calc(13px * var(--text-scale, 1)); background: var(--page); }
+.appearance-preview-chat { position: relative; display: flex; flex-direction: column; gap: 16px; min-width: 0; padding: 24px clamp(15px, 2.5vw, 33px) 20px; font-size: calc(13px * var(--text-scale, 1)); line-height: calc(1.5 * var(--line-spacing, 1)); background: var(--page); }
 .appearance-preview-chat::before { content: ''; position: absolute; top: 12px; right: 16px; width: 4px; height: 4px; border-radius: 50%; background: var(--accent-fill); box-shadow: 8px 0 color-mix(in srgb, var(--accent-fill) 55%, transparent), 16px 0 color-mix(in srgb, var(--accent-fill) 24%, transparent); pointer-events: none; }
 .appearance-preview-composer { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 42px; margin-top: auto; padding: 7px 8px 7px 14px; border: 1px solid var(--edge); border-radius: var(--r-md); background: var(--card); color: var(--soft); box-shadow: 0 4px 12px #0000000d; }
 .appearance-preview-composer > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -574,6 +574,13 @@
 .usage-days-daily .usage-bars-scale { margin-top: 0; }
 .app[data-screen='settings'] #chatBody { flex: 1; padding: 46px 36px 64px; }
 .automation-content { min-width: 0; }
+/* One view holds the five Agents pages; the page shown is the one named by data-agents-current. */
+.automation-content[data-agents-current="goal"] > :is([data-agents-page="models"],[data-agents-page="workers"],[data-agents-page="tools"],[data-agents-page="browser"]) { display: none; }
+.automation-content[data-agents-current="models"] > :is([data-agents-page="goal"],[data-agents-page="workers"],[data-agents-page="tools"],[data-agents-page="browser"]) { display: none; }
+.automation-content[data-agents-current="workers"] > :is([data-agents-page="goal"],[data-agents-page="models"],[data-agents-page="tools"],[data-agents-page="browser"]) { display: none; }
+.automation-content[data-agents-current="tools"] > :is([data-agents-page="goal"],[data-agents-page="models"],[data-agents-page="workers"],[data-agents-page="browser"]) { display: none; }
+.automation-content[data-agents-current="browser"] > :is([data-agents-page="goal"],[data-agents-page="models"],[data-agents-page="workers"],[data-agents-page="tools"]) { display: none; }
+
 .automation-section-head { margin-top: 32px; }
 .automation-page-head + .automation-section-head { margin-top: 0; }
 .automation-section-head .settings-section-title { margin: 0; }

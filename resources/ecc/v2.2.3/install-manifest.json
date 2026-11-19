@@ -80,17 +80,17 @@
     {
       "id": "ecc-all",
       "source": "workflows",
-      "sha256": "bc59f33f68117993f44e78c2fc0597072ad48f77beac771b1c700f9de91d14ce"
+      "sha256": "8615ff173b08684a3f6e8bdea505671bd80618976ce29a4ee7d39de18fa62207"
     },
     {
       "id": "ecc-context-handoff",
       "source": "workflows",
-      "sha256": "a2f531f6769cfd2a87e53bb9d7b837855e4242be7d78d66f6fcbc5876b17a3b3"
+      "sha256": "8841deb9e65f1e000564ec324996440bd9e684e146a426736d7f78b38cb0f572"
     },
     {
       "id": "ecc-engineering-loop",
       "source": "workflows",
-      "sha256": "686183de7a8456f9d0bed710ca08cccf4161236764573210499cedeafd5f6737"
+      "sha256": "ec9b8a7650d1da7022181c0c132d7d1288f89db0f80b755b4eaa6a60b55bb42a"
     },
     {
       "id": "ecc-lessons-learned",
@@ -105,17 +105,17 @@
     {
       "id": "ecc-security-review",
       "source": "workflows",
-      "sha256": "6a1470428f5eff8c4f05a09b27cd7d2eebb15b691fa787600df12b734a6a404e"
+      "sha256": "7f5257fbf021f7ff08834ee0989c734df0b17c2c21f306950b37f7dada0e4b58"
     },
     {
       "id": "ecc-test-first",
       "source": "workflows",
-      "sha256": "c003740209e93c000fc1f4d62782d399be47ce383e4d640244731658d4aee830"
+      "sha256": "c902c95d23f583613f78ff05a3d2bda59d15e8b3708e992224a502e97ee31187"
     },
     {
       "id": "ecc-verification",
       "source": "workflows",
-      "sha256": "bebcf765655826da3526781d324a44c3f0baea192a8d7c53e80d28388de8e75b"
+      "sha256": "51cc8804ed39ec6d409d0b86a418394dad29080da6e4e239e7a946c5af97506a"
     },
     {
       "id": "error-handling",

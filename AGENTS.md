@@ -1400,6 +1400,11 @@ identity, evidence and host-specific integration around them.
 
 ### Reading, searching and patching
 
+Project Files image previews accept only actual raster file signatures, not
+extensions alone. A renamed SVG or XML document must not reach libvips' SVG
+decoder when `sharp` is handed a purported PNG; test real PNG/JPEG/GIF/WebP/AVIF
+as positive controls and forged SVG/AVIF-box data as negative controls (#2160).
+
 `read` batches paths, lists directories, handles globs and returns numbered bounded text. The virtual
 root `/` lists the shared folders (virtual names only, Browse folders permission), so a model
 that starts at `/` does not have to guess them.
@@ -1925,6 +1930,14 @@ happened, the page has not come back yet, or the work is no longer the current t
 assistant-error reload also logs whether the chat is still under the silence watch, since the
 automatic Continue after it only comes from that watch (#1086: a log that went quiet after the
 reload could not say which of these held).
+"No tool call recorded" is judged by `answerHasMcpCall` (silence) and
+`questionHasMcpCall` (automatic Continue) for the turn and earlier turns answering
+the same question. A question the app delivered itself (Goal or automatic Continue)
+in a chat with an already exactly attributed call of its own also counts
+(`deliveredQuestionInWorkingChat`, upstream #2168): otherwise every attempt of
+that new question can fail before tools and leave a formerly working Goal chat
+inert forever (#2163). A question the person typed, or one in a chat with no
+attributed calls, remains ineligible for this exception.
 
 ChatGPT's own tool approval card ("Allow ChatGPT to use …?", root `data-codex-approval-surface`)
 holds a call before it is sent, so nothing reaches the app and only the user can answer it. The
@@ -3399,6 +3412,9 @@ freezing rules exempt: `register_document` answers `keepAwake`, and `clf-keep-aw
 the maintenance pass and the `groupId` change event turns it on or off per document (told state in
 session storage `keepAwakeTabs`). A grouped page frozen before it could take the lock gets the group
 expanded; once all hold their locks the worker collapses it again unless the active tab is in it.
+Repeated `register_document` from the same browser document may not lower its saved navigation
+epoch: a stale registration is rejected before changing `tabEpochs`, just like subsequent
+document-authorized messages. This prevents old IPC from regaining a retired page epoch.
 
 Browser-only preferences suppress automatic opening as defined by their owner. Background
 operations reuse a suitable existing window unchanged. If a new background window is actually
@@ -3658,6 +3674,12 @@ tab list. An existing but not yet usable exact tab blocks replacement. Resume de
 election additionally obeys the continuation WAL (§15). `browserTabPolicy()` derives idle
 eligibility from existing app ownership, settled turns or sleeping workers, work timestamps
 and pending input/automation/continuation protection. Page presence never resets that clock.
+The current destination of a committed Compact & Resume belongs to the user even when its
+durable session retains its original `desktop` origin and the prime fleet follows it. The
+session's committed handoff id and conversation lineage prove that status after the continuation
+WAL expires; a standalone session opened as `resume` is also user-owned. Neither is eligible for
+managed-tab reuse or idle closure. A prior completed turn cannot make an app-owned page idle
+when a newer attributed tool call shows that work resumed without a visible turn start.
 After two quiet minutes an eligible ordinary/prime/sleeping-worker page can be used by the
 existing New Chat input election; personal and dedicated decision chats are not candidates.
 After five quiet minutes an unused app-owned page can close. Its durable history, worker
@@ -4113,7 +4135,13 @@ header/banner wrapper, excludes transcript/extension/hidden-kept-page links and 
 visible candidate. The link alone is not readiness: the source editor must be mounted, empty,
 idle and attachment-free before the one click. Source readiness has a bounded 60-second phase;
 the native transition then gets its own bounded 12-second phase. Destination proof requires the
-exact Project home, a connected ready editor and no displayed source turns. User interaction,
+exact Project home, a connected ready editor and no displayed source turns. ChatGPT can
+restore the app's own earlier Project-home draft after Send: the Compact & Resume brief,
+or the first `[[COS_CONTEXT:n]]` message of an app-created chat, optionally followed
+by one installed connector's mention label. Before entry, the extension may clear
+only text matching an app-recorded fingerprint (`clf-typed-briefs-v1`, bounded to 24);
+any human edit, unrecognized connector label or unowned text must remain and entry
+must fail closed (#2159 / upstream #2162). User interaction,
 cancellation or a foreign route revokes the attempt; no extra tab compensates for a missing result.
 When an automatic Compact & Resume's page acks `project-entry:source-ready-timeout…` or
 `…transition-timeout…` (nothing sent), the bridge releases that attempt's destination claim
@@ -4160,6 +4188,11 @@ to their prime and cannot create worker descendants. Existing primes may also ex
 across families when the sender already has the destination's explicit run address.
 
 `agents.ts` is the one broker. Its run map and v7 `activeRuns` snapshot hold independent families;
+Workers are **separate ChatGPT conversations opened by CoS**, not ChatGPT's native
+in-conversation subagents or any `collaboration.*` interface (issue #2177). The
+`agents` tool description must state this fact rather than implying that native
+delegation is available. A chat open on another computer is owned by that browser's
+Core and cannot be reached through this machine's unauthenticated/no-chat request.
 `maxWorkers` applies **per family**. `multiAgent.globalMaxWorkers` is a separate optional
 broker-wide worker-admission cap: `0` preserves the historical unlimited-across-families behavior,
 while a positive value limits slot-holding workers across every active family. Admission counts
@@ -6717,10 +6750,15 @@ shared-tree change may already have addressed them.
   and phase rather than ordinary-turn idleness. Suspended-tab repair retains its separate
   existing action checks.
   Keep their operation-specific authority current through the browser action boundary.
-- **Goal reply publication:** reply-obligation mutations such as `acceptGoalReplyNow` still
-  change the shared reply map before their durable write and restore a snapshot on failure.
-  They do not use the staged switch/objective control boundary in §17; reply-ledger concurrency
-  still needs its own semantic transaction review.
+- **Goal reply publication:** `acceptGoalReplyNow`, `recordGoalPickupAttemptNow`,
+  `syncGoalPickupRecoveryNow`, `setGoalReplyActiveNow`, `deferSilenceGoalReplyNow`,
+  `claimGoalRecoveryStopNow`, and `withdrawSilenceGoalReplyNow` now serialize their
+  reply-ledger operations and stage state until the durable rename (the last one
+  also preserves revocation on a failed delete). Deterministic fault-gate tests
+  cover their previous premature publication. Other synchronous paths such as
+  `handleGoalReply`, `retireGoalDrafts` and restore/reset still mutate state
+  outside that queue: a synchronous change during an in-flight rename may require
+  a corrective queued persist. No crash-proof cross-mutation atomicity claim.
 - **Goal cross-ledger controls:** master/config/secret changes still cross separate ledgers.
   Attempt invalidation now preserves debt, but these remaining controls still need one durable
   semantic transaction and effective current-setting enforcement.

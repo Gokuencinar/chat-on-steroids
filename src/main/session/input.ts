@@ -4,14 +4,16 @@ import { REASONING_EFFORTS, workSequence } from '../../shared/session.js';
  * Tool delivery repeats under a stable message id until a later request proves receipt.
  */
 import { z } from 'zod';
+import { noteAutomaticReply } from './automatic-replies.js';
 import { authoredTextOf, browserInputModel, manualInput, queuedFollowup, MAX_INPUT_IMAGES, type InputImage } from '../../shared/input.js';
 import type { SessionSummary } from '../../shared/session.js';
 import { getConfig } from '../config.js';
 import { randomUUID } from 'node:crypto';
+import { assertSessionNotRemoving } from './removal.js';
 import { userTitle } from './title.js';
 import { readDurable, writeDurableNow, writeDurableSoon } from '../durable.js';
 import { getSession, findSessionByConversation, createSession, deleteSession, rebindSession, conversationWasSuperseded, readRecentEvents, listUsageSessions, turnHasMcpCall, questionHasMcpCall, sessionDirectoryMissing, readCompletedFinal, readLatestUserMessage, readEvents } from './store.js';
-import { noteEditReplacement } from './edits.js';
+import { noteEditReplacement, noteEditReplacements } from './edits.js';
 import { userPromptText } from '../../shared/user-prompt.js';
 import type { SessionEvent } from '../../shared/session.js';
 import { assignSessionProject, getProject, getSessionProject, localProjectPath, projectWorkspace } from '../projects.js';
@@ -623,6 +625,20 @@ async function load(): Promise<InputEntry[]> {
       seen.add(summary.conversationId);
     }
   }
+  const confirmedEdits = new Map<string, Array<{ messageId: string; replaced: string }>>();
+  for (const row of entries) {
+    const sessionId = row.sessionId ?? row.deliveredSessionId;
+    if (!row.edit || !row.messageId || !sessionId || !Number.isFinite(row.deliveredAt) ||
+        (row.state !== 'sent' && row.state !== 'cancelled')) continue;
+    const edits = confirmedEdits.get(sessionId) ?? [];
+    edits.push({ messageId: row.messageId, replaced: row.edit.messageId });
+    confirmedEdits.set(sessionId, edits);
+  }
+  for (const [sessionId, edits] of confirmedEdits) {
+    await noteEditReplacements(sessionId, edits, (messageId, error) =>
+      logWarn(`input: could not restore confirmed edit ${messageId} (${String(error)})`))
+      .catch((error: Error) => logWarn(`input: could not read confirmed edits for session ${sessionId} (${error.message})`));
+  }
   // Durable decision receipts recover helper provenance even when recording/ACK raced
   // or this version first opens a helper recorded before origins were stamped.
   for (const row of entries) {
@@ -1117,6 +1133,9 @@ export function fileRotationInput(sessionId: string, turnId: string): Promise<In
       queuedTurn: { conversationId: session.conversationId, turnId }, state: 'queued', owner: null, createdAt: now,
       conversationId: session.conversationId };
     await commit(append(current, entry));
+    // The page types it itself and ChatGPT sends it back as a sent message: noted, so the recorder marks that one
+    // message automatic and the timeline does not show the app's own rotation prompt as a person's steer.
+    noteAutomaticReply(session.conversationId, entry.text);
     return { ...entry };
   });
 }
@@ -1137,6 +1156,9 @@ export function fileRotationContinueAfterStop(sessionId: string, turnId: string)
       queuedTurn: { conversationId: session.conversationId, turnId }, state: 'queued', owner: null, createdAt: now,
       conversationId: session.conversationId };
     await commit(append(current, entry));
+    // The page types it itself and ChatGPT sends it back as a sent message: noted, so the recorder marks that one
+    // message automatic and the timeline does not show the app's own rotation prompt as a person's steer.
+    noteAutomaticReply(session.conversationId, entry.text);
     return { ...entry };
   });
 }
@@ -1174,6 +1196,8 @@ export function withdrawUnsentRotation(id: string): Promise<'queued' | 'browser'
 export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwner'], options: InputCommitOptions = {}): Promise<InputEntry> {
   return serial(async () => {
     const input = inputArgs.parse(raw);
+    const localId = input.sessionId ?? input.id;
+    assertSessionNotRemoving(localId, 'enqueue input');
     const scheduled = input.scheduled !== undefined;
     if (scheduled) {
       if (finishOwner) throw new Error('Scheduled messages cannot be attached to a finish turn');
@@ -1186,6 +1210,7 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
     if (input.stages !== undefined && JSON.stringify([input.text, ...input.stages]).length > 12000)
       throw new Error('Keep the complete plan below 12,000 characters');
     const current = await load();
+    assertSessionNotRemoving(localId, 'enqueue input');
     const prior = current.find((entry) => entry.id === input.id);
     if (prior) {
       const comparablePrior = { ...prior, sessionId: prior.opening ? prior.requestedSessionId ?? null : prior.sessionId,
@@ -1321,6 +1346,7 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
     // A finish plan belongs to an existing session now. Publish every editable
     // checkpoint atomically; no composer text or first-send receipt owns its life.
     if (entry.mode === 'finish') next = materializeStages(next, entry);
+    assertSessionNotRemoving(localId, 'enqueue input');
     await commit(next, options);
     try { await materializeOpening(entry); }
     catch (error) {
@@ -1343,6 +1369,20 @@ function materializeStages(current: InputEntry[], entry: InputEntry): InputEntry
   });
   return next;
 }
+const attachmentIdsByOutbox = new WeakMap<InputEntry[], Set<string>>();
+/** Read the published queue without taking its lock: admission can itself be
+ * waiting for the staging lock that calls this at the point of pruning. */
+export function outboxRetainsAttachment(id: string): boolean {
+  const current = entries;
+  if (!current) return true; // An unloaded queue cannot establish that a file is unreferenced.
+  let ids = attachmentIdsByOutbox.get(current);
+  if (!ids) {
+    ids = new Set(current.filter(row => !terminal(row)).flatMap(row => row.attachments?.map(file => file.id) ?? []));
+    attachmentIdsByOutbox.set(current, ids);
+  }
+  return ids.has(id);
+}
+
 export function listInputs(): Promise<InputEntry[]> {
   return serial(async () => {
     const current = await retireRemovedSessionReceipts(await load(), true);
@@ -1476,6 +1516,25 @@ export function cancelInput(id: string): Promise<boolean> {
     decisionWaiters.delete(id);
     await removeWithdrawnOpening(entries!.find(row => row.id === found.id)!, entries!);
     return true;
+  });
+}
+
+/** Retire pre-Send openings under outbox serialization before their local session is deleted. */
+export function retireRemovedOpening(sessionId: string): Promise<string[]> {
+  return serial(async () => {
+    const current = await load();
+    const retired = new Set<string>();
+    const next = current.map((row): InputEntry => {
+      if (!row.opening || row.sessionId !== sessionId || row.deliveredAt !== undefined ||
+          !(row.state === 'queued' || row.state === 'browser' || (row.state === 'cancelled' && row.owner))) return row;
+      retired.add(row.id);
+      return { ...row, state: 'cancelled', cancelledByUser: true, owner: null };
+    });
+    if (retired.size) {
+      await commit(next);
+      logInfo(`session ${sessionId}: retired its pending opening before local deletion`);
+    }
+    return [...retired];
   });
 }
 
@@ -3020,8 +3079,9 @@ export function failBrowserInput(id: string, owner: string, error: string, detai
     // unreported send reaches in expireQueued, without the wait: the session is free again,
     // nothing is replayed, and a late exact receipt still confirms it (acknowledgeBrowserInput
     // accepts a cancelled row). Openings and Continue included: they held their chat until then.
+    const why = detail ? ` (${detail.slice(0, 80)})` : '';
     if (entry.sendAuthorizedAt !== undefined && error === RECEIPT_UNCONFIRMED) {
-      logWarn(`input ${entry.id}: native Send was clicked, but its receipt was not confirmed`);
+      logWarn(`input ${entry.id}: native Send was clicked, but its receipt was not confirmed${why}`);
       await commit(current.map(row => sameDelivery(entry, row) ? { ...row, state: 'cancelled', error: UNCONFIRMED_SEND } : row));
       decisionWaiters.get(id)?.reject(new Error('goal_browser_send_failed: ' + UNCONFIRMED_SEND));
       decisionWaiters.delete(id);
@@ -3041,10 +3101,12 @@ export function failBrowserInput(id: string, owner: string, error: string, detai
       // A scheduled browser message can be withdrawn by the page when a new
       // model turn begins after our authorization. This is positive no-send
       // evidence, so it may safely retry the same durable id once after idle.
-      const retry = (entry.notTakenRetries ?? 0) === 0 && (manualInput(entry) || !!entry.scheduled) && !entry.recovery && !entry.opening &&
+      // A non-branch manual opening proven withdrawn *before* click may also retry once.
+      const retry = (entry.notTakenRetries ?? 0) === 0 && (manualInput(entry) || !!entry.scheduled) && !entry.recovery &&
+        (!entry.opening || (error === SEND_WITHDRAWN && !entry.branch)) &&
         entry.purpose !== 'decision' && !entry.lifetime;
       logWarn(`input ${entry.id}: ${error === SEND_WITHDRAWN ? 'the page withdrew the authorized Send before clicking it'
-        : 'ChatGPT did not take the clicked Send'}; ${retry ? 'queued once more' : 'reported as not sent'}`);
+        : 'ChatGPT did not take the clicked Send'}${why}; ${retry ? 'queued once more' : 'reported as not sent'}`);
       await commit(current.map(row => sameDelivery(entry, row) ? retry
         ? { ...row, state: 'queued', owner: null, offeredAt: undefined, sendAuthorizedAt: undefined, requiresAuthorization: undefined,
           ...(row.scheduled ? { completedTurnId: undefined } : {}),

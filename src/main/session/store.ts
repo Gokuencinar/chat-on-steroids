@@ -35,6 +35,7 @@ import type {
   NewSessionEvent,
   ReasoningEffort,
   SessionEvent,
+  SessionImageStorageInfo,
   SessionOrigin,
   SessionSummary,
   StoredText,
@@ -43,7 +44,7 @@ import type {
 import type { WorkerAssignmentSummary } from '../../shared/session.js';
 import { APPROVAL_PROGRESS_PREFIX, APPROVAL_WAITING_TEXT } from '../../shared/approval-wait.js';
 import { continuationMarkerOf, DEFAULT_RECORDING_STORAGE_GIB, eventTokens, MAX_TOOL_RESULT_TOKENS, normalizedToolOutcome, RECORDING_STORAGE_LIMITS_GIB, storedTextTokens, workSequence, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
-import { applyTurnIdentity, authoredTimeOf, chronological, injectedUserMessage, positionOf, projectTimeline, residenceOf,
+import { applyTurnIdentity, authoredTimeOf, chronological, continuedRequestTurn, effectiveFinalTurnId, injectedUserMessage, positionOf, projectTimeline, residenceOf, settledPositionOf,
   recordedRequestTurn, responseTurnId, type Chronological, type TimelineTurns } from '../../shared/chronology.js';
 import { automaticTitle, firstTitleMessage, legacyContextTitle, legacyLabelPending, projectPageTitle, providerTitleIgnored, refreshUserTitle, userTitle } from './title.js';
 import { agentPlanSchema, agentPlanUpdateSchema, MAX_AGENT_PLAN_BYTES, type AgentPlan, type AgentPlanUpdate } from '../../shared/agent-plan.js';
@@ -160,6 +161,7 @@ function rememberMissingCurrentConversation(conversationId: string): void {
 export function initSessionStore(userDataDir: string): void {
   root = path.join(userDataDir, 'sessions');
   recentUnreadableWarned.clear();
+  sessionOverflowQuotaWarned.clear();
   sessionAssetUsage.clear();
   globalAssetUsage = null;
   recordingStoreFull = false;
@@ -216,6 +218,24 @@ function assertSessionId(id: string): void {
 
 // ------------------------------------------------------------------ state
 
+type AssistantWatermark = { time: number; docId?: string; docSeq?: number };
+
+function staleObservationReason(
+  obs: AssistantWatermark,
+  watermark: AssistantWatermark | undefined,
+  inclusiveSameDoc: boolean
+): 'docSeq' | 'timestamp' | null {
+  if (!watermark) return null;
+  if (
+    watermark.docId && obs.docId && watermark.docId === obs.docId &&
+    watermark.docSeq !== undefined && obs.docSeq !== undefined
+  ) {
+    const staleSeq = inclusiveSameDoc ? obs.docSeq <= watermark.docSeq : obs.docSeq < watermark.docSeq;
+    return staleSeq ? 'docSeq' : null;
+  }
+  return Number.isFinite(watermark.time) && obs.time < watermark.time ? 'timestamp' : null;
+}
+
 interface OpenSession {
   summary: SessionSummary;
   nextSeq: number;
@@ -230,6 +250,10 @@ interface OpenSession {
   queue: Promise<void>;
   /** Canonical messages and background calls, replaced by stable message/call identity. */
   messages: Map<string, CanonicalEvent>;
+  /** Latest positive observation watermark per assistant message key, for turn_messages fencing. */
+  assistantProvenance?: Map<string, AssistantWatermark>;
+  /** Latest retraction watermark per assistant message key, rejecting delayed re-observations. */
+  assistantRetractions?: Map<string, AssistantWatermark>;
   metaDirty: boolean;
   metaTimer: NodeJS.Timeout | null;
 }
@@ -259,8 +283,11 @@ const OLD_CHAT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const CLEANUP_TARGET_BYTES = 1024 * 1024 * 1024;
 
 const sessionAssetUsage = new Map<string, number>();
+/** Deduplicate overflow warnings while a session remains at its own asset-size limit. */
+const sessionOverflowQuotaWarned = new Set<string>();
 let globalAssetUsage: number | null = null;
-const GLOBAL_ASSET_QUOTA_EXCEEDED = 'Global session asset quota exceeded';
+export const SESSION_ASSET_QUOTA_EXCEEDED = 'Session asset quota exceeded';
+export const GLOBAL_ASSET_QUOTA_EXCEEDED = 'Global session asset quota exceeded';
 // A full store is one state the app shows, not one log warning per refused write (#1406).
 let recordingStoreFull = false;
 const recordingStoreFullListeners = new Set<() => void>();
@@ -268,14 +295,15 @@ const recordingStoreFullListeners = new Set<() => void>();
 function setRecordingStoreFull(full: boolean): void {
   if (recordingStoreFull === full) return;
   recordingStoreFull = full;
-  if (full) logWarn('recording storage is full (2 GiB): new images and long texts are not saved until space is freed');
+  const limitGiB = Math.round(globalAssetLimitBytes / (1024 * 1024 * 1024));
+  if (full) logWarn(`recording storage is full (${limitGiB} GiB): new images and long texts are not saved until space is freed`);
   else logInfo('recording storage has room again');
   for (const listener of recordingStoreFullListeners) {
     try { listener(); } catch (err) { logWarn(`recording storage listener failed: ${(err as Error).message}`); }
   }
 }
 
-/** True from a write refused by the 2 GiB limit until space is free again. */
+/** True from a write refused by the global recording limit until space is free again. */
 export function recordingStorageFull(): boolean {
   return recordingStoreFull;
 }
@@ -323,6 +351,46 @@ function deniedAssetIds(sessionId: string, assets: readonly AssetRef[] | undefin
   if (!assets) return [];
   const admitted = new Set(admittedAssets(sessionId, assets)?.map((asset) => asset.id));
   return assets.filter((asset) => !admitted.has(asset.id)).map((asset) => asset.id);
+}
+
+function overflowTextAssetId(text: string): string {
+  return `${createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex').slice(0, 32)}.txt`;
+}
+
+function retireTextField(
+  stored: StoredText,
+  retired: ReadonlySet<string>
+): { stored: StoredText; retiredIds: string[] } {
+  if (!stored.assetId || !retired.has(stored.assetId)) return { stored, retiredIds: [] };
+  const retiredId = stored.assetId;
+  const { assetId: _assetId, ...rest } = stored;
+  return {
+    stored: {
+      ...rest,
+      text: stored.text.replace(
+        `more characters stored in full as ${retiredId}]`,
+        'more characters removed to free storage]'
+      )
+    },
+    retiredIds: [retiredId]
+  };
+}
+
+/** True when a keyed message's overflow `.txt` asset was explicitly retired by cleanup. */
+export async function isRetiredMessageText(
+  sessionId: string,
+  kind: 'user_message' | 'assistant_message',
+  messageId: string,
+  text: string
+): Promise<boolean> {
+  if (text.length > MAX_OVERFLOW_ASSET_CHARS) return false;
+  const key = messageKey({ kind, messageId } as CanonicalEvent);
+  if (!key) return false;
+  const entry = await ensureOpen(sessionId);
+  const previous = entry.messages.get(key);
+  if (!previous || (previous.kind !== 'user_message' && previous.kind !== 'assistant_message')) return false;
+  if (!previous.retiredTextAssetIds?.length) return false;
+  return previous.retiredTextAssetIds.includes(overflowTextAssetId(text));
 }
 
 function mergedRetiredAssetIds(...groups: Array<readonly string[] | undefined>): string[] | undefined {
@@ -788,9 +856,29 @@ async function readCanonicalMessages(id: string, aliasesCollapsed?: () => void):
       seq = Math.max(seq, event.seq);
       out.delete(key);
     }
-    out.set(firstKey, { ...latest, messageId: first.messageId, origin: first.origin ?? first.seq,
+    const knownSettlements = group.map(([, event]) => settledPositionOf(event)).filter((at): at is number => at !== undefined);
+    const firstTerminal = group.find(([, event]) => event.final === true || event.state === 'final')?.[1];
+    const firstSettlement = settledPositionOf(first);
+    const settledAtSeq = firstSettlement !== undefined ? Math.min(...knownSettlements)
+      : first.final === false && first.state !== 'final'
+        ? knownSettlements.length ? Math.min(...knownSettlements) : firstTerminal ? positionOf(firstTerminal) : undefined
+        : undefined;
+    out.set(firstKey, { ...latest, messageId: first.messageId, origin: first.origin ?? first.seq, settledAtSeq,
       time: first.time, seq, turnId: group.find(([, event]) => event.turnId)?.[1].turnId,
       ...(group.some(([, event]) => event.goalEligible === true) ? { goalEligible: true } : {}) });
+  }
+  for (const [key, event] of out) {
+    if (event.kind !== 'user_message' || !event.replaces || !event.parentId || event.replacesConfirmed === true) continue;
+    const replaced = out.get(`user_message\u0000${event.replaces}`);
+    const parent = out.get(`assistant_message\u0000${event.parentId}`) ?? out.get(providers.get(event.parentId)?.[0]?.[0] ?? '');
+    if (replaced?.kind === 'user_message' && parent?.kind === 'assistant_message' &&
+        (parent.final === true || parent.state === 'final')) {
+      const parentSettledAt = settledPositionOf(parent);
+      if (parentSettledAt !== undefined && parentSettledAt > positionOf(replaced) && parentSettledAt < positionOf(event)) {
+        const { replaces: _replaces, ...clean } = event;
+        out.set(key, clean);
+      }
+    }
   }
   return out;
 }
@@ -1099,11 +1187,12 @@ async function ensureOpen(id: string): Promise<OpenSession> {
 
 /** A hold-call result or app status is not evidence of new work. */
 function noteFinishWork(summary: SessionSummary, event: SessionEvent): void {
-  if (!summary.finishTurn || (event.turnId && event.turnId !== summary.finishTurn.turnId)) return;
+  const turnId = event.kind === 'assistant_message' ? effectiveFinalTurnId(summary.timelineTurns, event) : event.turnId;
+  if (!summary.finishTurn || (turnId && turnId !== summary.finishTurn.turnId)) return;
   // A progress note of this turn reported after it completed or was stopped is not work, as in
   // readCompletedFinal; a turn whose view failed is reopened by its fresh note, which stays work.
-  if (event.kind === 'assistant_message' && event.final !== true && event.state !== 'final' && !!event.turnId &&
-      summary.activeTurnId !== event.turnId && summary.timelineTurns?.[event.turnId]?.endOrigin !== undefined &&
+  if (event.kind === 'assistant_message' && event.final !== true && event.state !== 'final' && !!turnId &&
+      summary.activeTurnId !== turnId && summary.timelineTurns?.[turnId]?.endOrigin !== undefined &&
       (summary.lastTurnOutcome === 'completed' || summary.lastTurnOutcome === 'stopped')) return;
   const meaningful = event.kind === 'user_message' || event.kind === 'assistant_message' ||
     (event.kind === 'progress' && event.source !== 'app') ||
@@ -1389,7 +1478,7 @@ function continuesFinalText(previous: StoredText, next: StoredText): boolean {
 export function upsertMessageEvent(
   sessionId: string,
   event: NewMessageEvent,
-  options: { preferTime?: boolean; work?: boolean } = {}
+  options: { preferTime?: boolean; work?: boolean; replacementOnly?: true; observation?: { time: number; docId?: string; docSeq?: number } } = {}
 ): Promise<{ event: MessageEvent; changed: boolean; contentChanged: boolean }> {
   const directKey = messageKey(event as MessageEvent);
   if (!directKey) throw new Error('Canonical message update requires ChatGPT messageId');
@@ -1407,6 +1496,12 @@ export function upsertMessageEvent(
       const key = !entry.messages.has(directKey) && providerMatches.length === 1 ? providerMatches[0]![0] : directKey;
       const candidate = entry.messages.get(key);
       const previous = candidate?.kind === 'tool_call' ? undefined : candidate;
+      // Confirmation follows a history read. A native revision may have queued since
+      // that snapshot; apply only its replacement evidence to the current user row.
+      if (options.replacementOnly && previous?.kind === 'user_message' && event.kind === 'user_message') {
+        const { seq: _seq, ...current } = previous;
+        event = { ...current, replaces: event.replaces, replacesConfirmed: event.replacesConfirmed };
+      }
       // A changed provider timestamp caused this alias; it is not a correction of
       // the original anchor. Same-key DOM-to-Fiber timestamp promotion still applies.
       const preferTime = options.preferTime === true && key === directKey;
@@ -1444,28 +1539,68 @@ export function upsertMessageEvent(
         return { event: previous, changed: false, contentChanged: false };
       }
 
+      const retiredIds =
+        previous?.kind === 'user_message' || previous?.kind === 'assistant_message'
+          ? previous.retiredTextAssetIds
+          : undefined;
+      const incomingTextAssets: AssetRef[] = [
+        ...(event.message.assetId ? [{ id: event.message.assetId, mimeType: 'text/plain', bytes: 0 }] : []),
+        ...(event.kind === 'assistant_message' && event.renderedHtml?.assetId
+          ? [{ id: event.renderedHtml.assetId, mimeType: 'text/plain', bytes: 0 }]
+          : [])
+      ];
+      const epochDeniedTextIds = deniedAssetIds(sessionId, incomingTextAssets);
+      const retiredSet = retiredIds?.length || epochDeniedTextIds.length
+        ? new Set([...(retiredIds ?? []), ...epochDeniedTextIds])
+        : null;
+      const sanitizedMessage = retiredSet ? retireTextField(event.message, retiredSet) : { stored: event.message, retiredIds: [] };
+      const sanitizedHtml =
+        event.kind === 'assistant_message' && event.renderedHtml
+          ? (retiredSet ? retireTextField(event.renderedHtml, retiredSet) : { stored: event.renderedHtml, retiredIds: [] })
+          : null;
+      const mergedRetiredTextIds = mergedRetiredAssetIds(
+        retiredIds,
+        event.retiredTextAssetIds,
+        epochDeniedTextIds,
+        sanitizedMessage.retiredIds,
+        sanitizedHtml?.retiredIds
+      );
+      const normalizedEvent: NewMessageEvent =
+        event.kind === 'assistant_message'
+          ? {
+              ...event,
+              message: sanitizedMessage.stored,
+              ...(sanitizedHtml ? { renderedHtml: sanitizedHtml.stored } : {}),
+              ...(mergedRetiredTextIds ? { retiredTextAssetIds: mergedRetiredTextIds } : {})
+            }
+          : {
+              ...event,
+              message: sanitizedMessage.stored,
+              ...(mergedRetiredTextIds ? { retiredTextAssetIds: mergedRetiredTextIds } : {})
+            };
+
       // Message bodies can be hundreds of kilobytes. The old path JSON.stringify-compared the
       // same StoredText pair once while preserving rendered HTML and then again while deciding
       // whether the observation changed at all. StoredText has a fixed five-field shape, so a
       // direct comparison is exact and avoids repeated full-string serialisation/allocation on
       // every streaming observation.
       const sameMessage =
-        previous?.kind === event.kind && storedTextEqual(previous.message, event.message);
+        previous?.kind === normalizedEvent.kind && storedTextEqual(previous.message, normalizedEvent.message);
 
       const nextEvent: NewMessageEvent =
-        previous?.kind === 'assistant_message' && event.kind === 'assistant_message'
+        previous?.kind === 'assistant_message' && normalizedEvent.kind === 'assistant_message'
           ? {
-              ...event,
+              ...normalizedEvent,
               // The producer already supplied the stable website identity. Keep that exact
               // identity through every revision; a different id is a different logical row.
               messageId: previous.messageId,
-              authoredAt: authoredTimeOf(previous) ?? event.authoredAt,
-              providerMessageId: event.providerMessageId ?? previous.providerMessageId,
-              resolvedModel: event.resolvedModel ?? previous.resolvedModel,
-              references: event.references ?? previous.references,
+              authoredAt: authoredTimeOf(previous) ?? normalizedEvent.authoredAt,
+              providerMessageId: normalizedEvent.providerMessageId ?? previous.providerMessageId,
+              resolvedModel: normalizedEvent.resolvedModel ?? previous.resolvedModel,
+              references: normalizedEvent.references ?? previous.references,
               // `final` is a compatibility mirror of state, not an independent truth.
-              state: continuing || event.state === 'final' || event.final === true ? 'final' : 'streaming',
-              final: continuing || event.state === 'final' || event.final === true,
+              state: continuing || normalizedEvent.state === 'final' || normalizedEvent.final === true ? 'final' : 'streaming',
+              final: continuing || normalizedEvent.state === 'final' || normalizedEvent.final === true,
               // Goal eligibility is an accepted fact about this stable reply, not a property a
               // later sparse page snapshot may retract. This is what makes a 503/reload replay
               // re-offer the same durable obligation instead of silently dropping it.
@@ -1474,40 +1609,49 @@ export function upsertMessageEvent(
               // representation we already captured. If the prose itself changed, omitting
               // HTML deliberately falls back to the new plain text instead of showing stale
               // markup for different content.
-              ...(event.renderedHtml === undefined && sameMessage
+              ...(normalizedEvent.renderedHtml === undefined && sameMessage
                 ? { renderedHtml: previous.renderedHtml }
+                : {}),
+              ...(mergedRetiredAssetIds(previous.retiredTextAssetIds, normalizedEvent.retiredTextAssetIds)
+                ? { retiredTextAssetIds: mergedRetiredAssetIds(previous.retiredTextAssetIds, normalizedEvent.retiredTextAssetIds) }
                 : {})
             }
-          : previous?.kind === 'user_message' && event.kind === 'user_message'
-            ? { ...event, inputId: event.inputId ?? previous.inputId,
-                ...(event.scheduled ?? previous.scheduled ? { scheduled: event.scheduled ?? previous.scheduled } : {}),
-                ...(event.via ?? previous.via ? { via: event.via ?? previous.via } : {}),
-                authoredAt: previous.authoredAt ?? event.authoredAt,
-                authoredText: event.authoredText ?? previous.authoredText,
-                wireTokenEstimate: event.wireTokenEstimate ?? previous.wireTokenEstimate,
-                reaction: event.reaction === undefined ? previous.reaction : event.reaction,
+          : previous?.kind === 'user_message' && normalizedEvent.kind === 'user_message'
+            ? { ...normalizedEvent, inputId: normalizedEvent.inputId ?? previous.inputId,
+                ...(normalizedEvent.scheduled ?? previous.scheduled ? { scheduled: normalizedEvent.scheduled ?? previous.scheduled } : {}),
+                ...(normalizedEvent.via ?? previous.via ? { via: normalizedEvent.via ?? previous.via } : {}),
+                authoredAt: previous.authoredAt ?? normalizedEvent.authoredAt,
+                authoredText: normalizedEvent.authoredText ?? previous.authoredText,
+                wireTokenEstimate: normalizedEvent.wireTokenEstimate ?? previous.wireTokenEstimate,
+                reaction: normalizedEvent.reaction === undefined ? previous.reaction : normalizedEvent.reaction,
                 // Where it sits in ChatGPT's tree, and which version it replaced, do not change once known.
-                parentId: previous.parentId ?? event.parentId,
-                replaces: previous.replaces ?? event.replaces,
-                automatic: previous.automatic ?? event.automatic,
+                parentId: previous.parentId ?? normalizedEvent.parentId,
+                replaces: previous.replacesConfirmed === true ? previous.replaces
+                  : normalizedEvent.replacesConfirmed === true ? normalizedEvent.replaces : previous.replaces ?? normalizedEvent.replaces,
+                ...(previous.replacesConfirmed === true || normalizedEvent.replacesConfirmed === true ? { replacesConfirmed: true as const } : {}),
+                automatic: previous.automatic ?? normalizedEvent.automatic,
+                ...(previous.conversationId ?? normalizedEvent.conversationId ? { conversationId: previous.conversationId ?? normalizedEvent.conversationId } : {}),
                 // App-owned originals/previews retain their outbox identity when the
                 // provider later observes different native attachment ids for that send.
-                attachments: previous.inputId ? previous.attachments ?? event.attachments : event.attachments ?? previous.attachments,
-                inputDelivery: previous.inputDelivery === 'confirmed' ? 'confirmed' : event.inputDelivery ?? previous.inputDelivery,
-                model: event.model ?? previous.model,
-                reasoningEffort: event.reasoningEffort ?? previous.reasoningEffort,
+                attachments: previous.inputId ? previous.attachments ?? normalizedEvent.attachments : normalizedEvent.attachments ?? previous.attachments,
+                inputDelivery: previous.inputDelivery === 'confirmed' ? 'confirmed' : normalizedEvent.inputDelivery ?? previous.inputDelivery,
+                model: normalizedEvent.model ?? previous.model,
+                reasoningEffort: normalizedEvent.reasoningEffort ?? previous.reasoningEffort,
                 retiredImageAssetIds: mergedRetiredAssetIds(previous.retiredImageAssetIds,
-                  deniedAssetIds(sessionId, event.assets ?? previous.assets)),
+                  deniedAssetIds(sessionId, normalizedEvent.assets ?? previous.assets)),
+                ...(mergedRetiredAssetIds(previous.retiredTextAssetIds, normalizedEvent.retiredTextAssetIds)
+                  ? { retiredTextAssetIds: mergedRetiredAssetIds(previous.retiredTextAssetIds, normalizedEvent.retiredTextAssetIds) }
+                  : {}),
                 assets: admittedAssets(sessionId,
-                  retainedAssets(event.assets ?? previous.assets, previous.retiredImageAssetIds)) }
-            : event.kind === 'user_message'
+                  retainedAssets(normalizedEvent.assets ?? previous.assets, previous.retiredImageAssetIds)) }
+            : normalizedEvent.kind === 'user_message'
               ? {
-                  ...event,
-                  retiredImageAssetIds: mergedRetiredAssetIds(event.retiredImageAssetIds,
-                    deniedAssetIds(sessionId, event.assets)),
-                  assets: admittedAssets(sessionId, event.assets)
+                  ...normalizedEvent,
+                  retiredImageAssetIds: mergedRetiredAssetIds(normalizedEvent.retiredImageAssetIds,
+                    deniedAssetIds(sessionId, normalizedEvent.assets)),
+                  assets: admittedAssets(sessionId, normalizedEvent.assets)
                 }
-              : event;
+              : normalizedEvent;
       // A canonical assistant message belongs to exactly one generation permanently. Ownership
       // may still be *promoted* from "not known yet" to a durable generation id when the
       // recorder learns it late, but a settled assistant answer may never move to another turn.
@@ -1527,6 +1671,24 @@ export function upsertMessageEvent(
         previous?.kind === 'assistant_message' && nextEvent.kind === 'assistant_message'
           ? previous.turnId ?? nextEvent.turnId ?? undefined
           : nextEvent.turnId ?? undefined;
+      if (event.kind === 'assistant_message' && options.observation) {
+        const nextObs = options.observation;
+        if (previous?.kind === 'assistant_message' && previous.retracted === true) {
+          const staleReason =
+            staleObservationReason(nextObs, entry.assistantRetractions?.get(key), true) ??
+            staleObservationReason(nextObs, entry.assistantProvenance?.get(key), false);
+          if (staleReason) {
+            logInfo(`session store: ${sessionId} ignored stale observation for retracted assistant message ${event.messageId} (${staleReason})`);
+            return { event: previous, changed: false, contentChanged: false };
+          }
+          entry.assistantRetractions?.delete(key);
+        }
+        entry.assistantProvenance ??= new Map();
+        const priorSeen = entry.assistantProvenance.get(key);
+        if (!staleObservationReason(nextObs, priorSeen, false)) {
+          entry.assistantProvenance.set(key, nextObs);
+        }
+      }
       if (
         previous &&
         previous.kind === nextEvent.kind &&
@@ -1539,14 +1701,16 @@ export function upsertMessageEvent(
             storedTextEqual(previous.renderedHtml, nextEvent.renderedHtml) &&
             previous.state === nextEvent.state &&
             previous.final === nextEvent.final &&
+            previous.retracted === nextEvent.retracted &&
             previous.goalEligible === nextEvent.goalEligible &&
             previous.providerMessageId === nextEvent.providerMessageId &&
             previous.resolvedModel === nextEvent.resolvedModel &&
             JSON.stringify(previous.references) === JSON.stringify(nextEvent.references))) &&
         (nextEvent.kind !== 'user_message' || previous.kind !== 'user_message' ||
-          (nextEvent.reaction === previous.reaction && nextEvent.parentId === previous.parentId && nextEvent.replaces === previous.replaces && nextEvent.automatic === previous.automatic && nextEvent.inputId === previous.inputId && nextEvent.authoredText === previous.authoredText && nextEvent.wireTokenEstimate === previous.wireTokenEstimate && nextEvent.inputDelivery === previous.inputDelivery && JSON.stringify(nextEvent.assets) === JSON.stringify(previous.assets) && JSON.stringify(nextEvent.retiredImageAssetIds) === JSON.stringify(previous.retiredImageAssetIds) && JSON.stringify(nextEvent.attachments) === JSON.stringify(previous.attachments))) &&
+          (nextEvent.reaction === previous.reaction && nextEvent.parentId === previous.parentId && nextEvent.replaces === previous.replaces && nextEvent.replacesConfirmed === previous.replacesConfirmed && nextEvent.automatic === previous.automatic && nextEvent.conversationId === previous.conversationId && nextEvent.inputId === previous.inputId && nextEvent.authoredText === previous.authoredText && nextEvent.wireTokenEstimate === previous.wireTokenEstimate && nextEvent.inputDelivery === previous.inputDelivery && JSON.stringify(nextEvent.assets) === JSON.stringify(previous.assets) && JSON.stringify(nextEvent.retiredImageAssetIds) === JSON.stringify(previous.retiredImageAssetIds) && JSON.stringify(nextEvent.attachments) === JSON.stringify(previous.attachments))) &&
         (previous.turnId ?? undefined) === settledTurnId &&
         (nextEvent.agent === undefined || previous.agent === nextEvent.agent) &&
+        JSON.stringify(nextEvent.retiredTextAssetIds) === JSON.stringify(previous.retiredTextAssetIds) &&
         (!preferTime || previous.time === nextEvent.time)
       ) {
         return { event: previous, changed: false, contentChanged: false };
@@ -1564,7 +1728,10 @@ export function upsertMessageEvent(
           (previous.kind === 'assistant_message' && (previous.final === true || previous.state === 'final') === nextEvent.final))
           ? workSequence(previous) : entry.nextSeq,
         ...(nextEvent.kind === 'assistant_message' && nextEvent.final
-          ? { finalContentSeq: sameMessage && previous?.kind === 'assistant_message' &&
+          ? { settledAtSeq: previous?.kind === 'assistant_message'
+                ? settledPositionOf(previous) ?? (previous.final === false && previous.state !== 'final' ? entry.nextSeq : undefined)
+                : undefined,
+              finalContentSeq: sameMessage && previous?.kind === 'assistant_message' &&
                 (previous.final === true || previous.state === 'final')
               // Old records do not distinguish a content revision from an HTML update.
               // Keep their first anchor until genuinely new final content is observed.
@@ -1640,6 +1807,84 @@ export function upsertMessageEvent(
 }
 
 /**
+ * Marks unfinalized extension assistant messages of `turnId` as retracted when a complete
+ * Fiber snapshot of that turn no longer contains their message id or provider UUID.
+ */
+export async function retractTurnStreamingMessages(
+  sessionId: string,
+  turnId: string,
+  presentIds: readonly string[],
+  evidence?: { observedAt?: number; docId?: string; docSeq?: number; settled?: boolean }
+): Promise<number> {
+  if (!turnId) return 0;
+  const entry = await ensureOpen(sessionId);
+  return enqueueSessionOperation(entry, 'retract discarded streaming messages', async () => {
+    const turns = entry.summary.timelineTurns;
+    const canonicalTurn = responseTurnId(turns, turnId);
+    if (turns?.[turnId]?.continued === true || turns?.[canonicalTurn]?.continued === true) return 0;
+    const present = new Set(presentIds);
+    const updates: Array<[string, Extract<CanonicalEvent, { kind: 'assistant_message' }>]> = [];
+    const skipped = { provenance: 0, doc: 0, rev: 0, time: 0 };
+    for (const [key, event] of entry.messages) {
+      if (event.kind !== 'assistant_message' || event.source !== 'extension' || !event.messageId) continue;
+      if (event.turnId !== turnId || event.final === true || event.state === 'final' || event.retracted === true) continue;
+      if (present.has(event.messageId) || (event.providerMessageId && present.has(event.providerMessageId))) continue;
+      const seen = entry.assistantProvenance?.get(key);
+      if (evidence) {
+        if (!seen && evidence.settled !== true) { skipped.provenance += 1; continue; }
+        const seenTime = seen?.time ?? event.time;
+        // An unsettled snapshot cannot retract a draft observed by another document; settled turns or newer snapshots can.
+        if (seen?.docId && evidence.docId && seen.docId !== evidence.docId && evidence.settled !== true) { skipped.doc += 1; continue; }
+        if (
+          seen?.docId && evidence.docId && seen.docId === evidence.docId &&
+          seen.docSeq !== undefined && evidence.docSeq !== undefined &&
+          evidence.docSeq <= seen.docSeq
+        ) { skipped.rev += 1; continue; }
+        if (evidence.observedAt !== undefined && Number.isFinite(seenTime) && evidence.observedAt < seenTime) { skipped.time += 1; continue; }
+      }
+      updates.push([key, event]);
+    }
+    const skippedTotal = skipped.provenance + skipped.doc + skipped.rev + skipped.time;
+    if (skippedTotal > 0) {
+      const reasons = [
+        skipped.provenance ? `unknown provenance: ${skipped.provenance}` : '',
+        skipped.doc ? `other document: ${skipped.doc}` : '',
+        skipped.rev ? `stale docSeq: ${skipped.rev}` : '',
+        skipped.time ? `older timestamp: ${skipped.time}` : ''
+      ].filter(Boolean);
+      logInfo(`session store: ${sessionId} skipped retracting ${skippedTotal} discarded streaming message(s) in turn ${turnId} (${reasons.join(', ')})`);
+    }
+    if (!updates.length) return 0;
+    if (evidence) entry.assistantRetractions ??= new Map();
+    for (const [key, event] of updates) {
+      if (evidence) {
+        const seenTime = entry.assistantProvenance?.get(key)?.time ?? event.time;
+        entry.assistantRetractions!.set(key, {
+          time: Math.max(Number.isFinite(seenTime) ? seenTime : 0, evidence.observedAt ?? 0),
+          ...(evidence.docId ? { docId: evidence.docId } : {}),
+          ...(evidence.docSeq !== undefined ? { docSeq: evidence.docSeq } : {})
+        });
+      }
+      const removedTokens = eventTokens(event);
+      const retracted: CanonicalEvent = {
+        ...event,
+        retracted: true,
+        origin: event.origin ?? event.seq,
+        seq: entry.nextSeq
+      };
+      await writeCanonicalMessage(sessionId, key, retracted);
+      entry.nextSeq += 1;
+      entry.messages.set(key, retracted);
+      entry.summary.estimatedTokens = Math.max(0, entry.summary.estimatedTokens - removedTokens);
+      entry.summary.contextTokens = Math.max(0, entry.summary.contextTokens - removedTokens);
+      entry.historySeq = retracted.seq;
+    }
+    scheduleMeta(entry);
+    return updates.length;
+  });
+}
+
+/**
  * Creates or enriches one ChatGPT-native generated image by exact provider tuple.
  *
  * Metadata is canonical before preview capture starts. A later asset revision advances the
@@ -1674,10 +1919,13 @@ export function upsertNativeImageEvent(
       const incomingAsset = event.asset ? admittedAssets(sessionId, [event.asset])?.[0] : undefined;
       const staleAsset = Boolean(event.asset && !incomingAsset);
       const asset = previous?.asset ?? incomingAsset;
-      const previewError = previous?.previewError === 'quota' && !asset
-        ? 'quota'
-        : staleAsset
-          ? 'removed'
+      const quotaError = [event.previewError, previous?.previewError].find(
+        (code): code is 'quota' | 'session_quota' => code === 'quota' || code === 'session_quota'
+      );
+      const previewError = staleAsset
+        ? 'removed'
+        : quotaError && !asset
+          ? quotaError
           : event.previewError ?? previous?.previewError;
       const previewStatus = asset
         ? 'available'
@@ -1917,6 +2165,7 @@ export async function readEvents(sessionId: string, options: ReadOptions = {}): 
   });
   for (const message of messages.values()) {
     if (message.seq < from) continue;
+    if (options.from === undefined && message.kind === 'assistant_message' && message.retracted === true) continue;
     if (options.kinds && !options.kinds.includes(message.kind)) continue;
     if (options.agent && message.agent !== options.agent) continue;
     out.push(message);
@@ -1988,6 +2237,7 @@ export async function readRecentEvents(
     maxBytes?: number; before?: number; after?: number; orderByOrigin?: boolean;
     /** History pages for reading: a turn's final answer sits beside its end (`residenceOf`). */
     byResidence?: boolean;
+    acceptEvent?: (event: SessionEvent) => boolean;
   } = {}
 ): Promise<SessionEvent[]> {
   assertSessionId(sessionId);
@@ -2003,6 +2253,9 @@ type UserMessageEvent = Extract<SessionEvent, { kind: 'user_message' }>;
  * changes only when the chat records something (`nextSeq`) or its turn map is replaced, so it is kept until then.
  */
 const latestQuestionCache = new Map<string, { revision: number; turns: unknown; message: UserMessageEvent | undefined }>();
+
+/** A completion refusal can be read repeatedly by Goal, queue and recovery; log once per journal revision. */
+const rejectedPromotedFinalLogRevision = new Map<string, number>();
 
 /** A scan already running for a revision; callers at that revision share it (CodeRabbit on #2030). */
 const latestQuestionScans = new Map<string, { revision: number; turns: unknown; scan: Promise<SessionEvent[]> }>();
@@ -2080,15 +2333,17 @@ export async function readCompletedFinal(sessionId: string, conversationId: stri
   ]);
   const questions = latestQuestion ? [latestQuestion] : [];
   if (entry.nextSeq !== revision || entry.summary.conversationId !== conversationId) return null;
+  const turns = entry.summary.timelineTurns;
+  const eventTurnId = (event: SessionEvent): string | undefined =>
+    event.kind === 'assistant_message' ? effectiveFinalTurnId(turns, event) : event.turnId;
   const sameTurn = (left: string | null | undefined, right: string | null | undefined) => !!left && !!right &&
-    responseTurnId(entry.summary.timelineTurns, left) === responseTurnId(entry.summary.timelineTurns, right);
+    responseTurnId(turns, left) === responseTurnId(turns, right);
   // A reload after the page's ten-minute check (`stalled`) opens a second document-local turn for
   // the same unanswered question; ChatGPT's final can then arrive for the first one while the
   // second completes (2026-10-14). That reopen is the same response. A new question gives the
   // reopened turn a different `questionId`, and a second answer after a real end (Regenerate)
   // follows a completed end, so neither is joined.
   const reopenedAfterStall = (left: string | null | undefined, right: string | null | undefined): boolean => {
-    const turns = entry.summary.timelineTurns;
     if (!left || !right || !turns) return false;
     const a = turns[responseTurnId(turns, left)], b = turns[responseTurnId(turns, right)];
     if (!a || !b || a === b || !a.questionId || a.questionId !== b.questionId) return false;
@@ -2101,53 +2356,86 @@ export async function readCompletedFinal(sessionId: string, conversationId: stri
   // These facts may arrive in either batch; never manufacture assistant prose.
   const imageEnd = (event: SessionEvent) => event.kind === 'turn_end' && event.outcome === 'completed' &&
     !!event.providerMessageId && !!event.turnId && (!turnId || sameTurn(event.turnId, turnId)) &&
-    recent.some(image => image.kind === 'native_image' && image.messageId === event.providerMessageId &&
-      image.providerStatus === 'finished_successfully' && sameTurn(image.turnId, event.turnId));
-  const final = recent.findLast(event => imageEnd(event) || (event.kind === 'assistant_message' && event.final === true &&
-    (!!event.message.text.trim() || !!event.providerMessageId) && !!event.messageId && (!turnId || event.turnId === turnId ||
-      (!!event.providerMessageId && (sameTurn(event.turnId, turnId) || reopenedAfterStall(event.turnId, turnId))) ||
-      (turnId.startsWith('reply:') && event.messageId === turnId.slice(6)))));
+    recent.some(image => {
+      if (image.kind !== 'native_image' || image.messageId !== event.providerMessageId ||
+          image.providerStatus !== 'finished_successfully') return false;
+      if (sameTurn(image.turnId, event.turnId)) return true;
+      if (!image.turnId) return false;
+      // The canonical image keeps its first owner across a reload. A recorded continued
+      // boundary can still prove that its image-only final belongs to the successor turn.
+      const resolvedImageTurn = effectiveFinalTurnId(turns, {
+        kind: 'assistant_message', turnId: image.turnId, final: true,
+        origin: positionOf(event), seq: event.seq, time: event.time
+      });
+      return sameTurn(resolvedImageTurn, event.turnId);
+    });
+  const final = recent.findLast(event => {
+    if (imageEnd(event)) return true;
+    if (event.kind !== 'assistant_message' || event.final !== true ||
+        (!event.message.text.trim() && !event.providerMessageId) || !event.messageId) return false;
+    const resolvedTurnId = eventTurnId(event);
+    return !turnId || resolvedTurnId === turnId ||
+      (!!event.providerMessageId && (sameTurn(resolvedTurnId, turnId) || reopenedAfterStall(resolvedTurnId, turnId))) ||
+      (turnId.startsWith('reply:') && event.messageId === turnId.slice(6));
+  });
   if (!final || (final.kind !== 'assistant_message' && final.kind !== 'turn_end')) return null;
   const messageId = final.kind === 'turn_end' ? final.providerMessageId : final.messageId;
   if (!messageId) return null;
+  const finalTurnId = eventTurnId(final);
   const seq = final.kind === 'turn_end' ? positionOf(final) : final.finalContentSeq ?? positionOf(final);
   const completedAt = final.kind === 'turn_end' ? final.time : final.finalObservedAt ?? final.time;
   const question = questions[0];
-  const correction = (event: SessionEvent) => isTurnCorrection(event, final.turnId, entry.summary.timelineTurns) && positionOf(event) < seq;
+  const correction = (event: SessionEvent) => isTurnCorrection(event, finalTurnId, turns) && positionOf(event) < seq;
   // The question this turn answered, reported again after the answer, is not a new question: a
   // new chat's first message can reach the page as "just authored" (re-escaped) only after
   // ChatGPT's redraw, when the turn has already ended. A genuinely new question has a new id.
-  const ownQuestion = final.turnId ? entry.summary.timelineTurns?.[final.turnId]?.questionId : undefined;
+  const ownQuestion = finalTurnId ? turns?.[finalTurnId]?.questionId : undefined;
   const nativeFinal = final.kind === 'turn_end' || (final.final === true && !!final.providerMessageId);
   // Nor is the turn's own question recorded after its answer: ChatGPT stamps a fast answer with its
   // server time, the page stamps the question with the local clock, and a clock running ahead put
   // "worker ready" before the question it answered (#1086, Windows VM, 2.1.41).
-  if (question && positionOf(question) >= positionOf(final) && !correction(question) &&
-      !(ownQuestion && question.kind === 'user_message' && question.messageId === ownQuestion)) return null;
+  // When a steered continuation reused an earlier turn segment's final message id, the message was
+  // first opened before the continuation's question and finalized at `seq` after it.
+  const promotedFinal = final.kind === 'assistant_message' && finalTurnId !== final.turnId;
+  const finalPosition = promotedFinal ? seq : positionOf(final);
+  if (question && !correction(question) && !(ownQuestion && question.kind === 'user_message' && question.messageId === ownQuestion) &&
+      (positionOf(question) >= finalPosition || (promotedFinal && !sameTurn(question.turnId, finalTurnId)))) return null;
   // With no generation identity, require an actual preceding authored boundary.
-  if (!final.turnId && (!question || question.time > final.time)) return null;
-  if (entry.summary.activeTurnId && !sameTurn(entry.summary.activeTurnId, final.turnId)) return null;
+  if (!finalTurnId && (!question || question.time > final.time)) return null;
+  if (entry.summary.activeTurnId && !sameTurn(entry.summary.activeTurnId, finalTurnId)) return null;
   const boundaries = recent.filter(event => event.kind === 'turn_start' || event.kind === 'turn_end').sort((a, b) => a.seq - b.seq);
   const last = boundaries.at(-1), prior = boundaries.at(-2);
+  // A delayed revision is not a new generation: a promoted final cannot override its
+  // resolved owner's failed/stopped end. A later start of that owner reopens the boundary.
+  const finalBoundary = boundaries.findLast(event => sameTurn(event.turnId, finalTurnId));
+  if (promotedFinal && finalBoundary?.kind === 'turn_end' &&
+      (finalBoundary.outcome === 'failed' || finalBoundary.outcome === 'stopped')) {
+    if (rejectedPromotedFinalLogRevision.get(sessionId) !== revision) {
+      logInfo(`session ${sessionId}: refused promoted final for turn ${finalTurnId} because its latest end was ${finalBoundary.outcome}`);
+      rejectedPromotedFinalLogRevision.set(sessionId, revision);
+      if (rejectedPromotedFinalLogRevision.size > 200) rejectedPromotedFinalLogRevision.delete(rejectedPromotedFinalLogRevision.keys().next().value!);
+    }
+    return null;
+  }
   const nativeReopen = !!final.providerMessageId && last?.kind === 'turn_start' && last.source === 'app' &&
-    last.turnId === final.turnId && prior?.kind === 'turn_end' && prior.turnId === final.turnId && prior.outcome === 'completed';
+    last.turnId === finalTurnId && prior?.kind === 'turn_end' && prior.turnId === finalTurnId && prior.outcome === 'completed';
   // A progress note of a turn that had ended is not new work: ChatGPT draws a finished turn's steps
   // as one collapsed group, and the note written before its tool calls can reach the page only then
   // (2.1.48 release round). The recorder no longer stamps it as work; decided here too, from the stored
   // owner and turn index, so notes saved before that, or of turns older than the recorder's memory,
   // still let the final settle. A turn open again counts its notes.
-  const turns = entry.summary.timelineTurns;
-  const finalTurn = final.turnId && turns ? turns[responseTurnId(turns, final.turnId)] : undefined;
+  const finalTurn = finalTurnId && turns ? turns[responseTurnId(turns, finalTurnId)] : undefined;
   const lateNote = (event: SessionEvent): boolean => {
     if (event.kind !== 'assistant_message' || event.final === true || event.state === 'final' || !event.turnId ||
         sameTurn(entry.summary.activeTurnId, event.turnId)) return false;
-    if (!sameTurn(event.turnId, final.turnId)) {
+    if (!sameTurn(event.turnId, finalTurnId)) {
       const own = turns?.[responseTurnId(turns, event.turnId)];
       return !!own && !!finalTurn && own !== finalTurn && own.endOrigin !== undefined && own.origin < finalTurn.origin;
     }
     return nativeFinal && recent.some(end => end.kind === 'turn_end' && end.outcome === 'completed' &&
-      sameTurn(end.turnId, final.turnId) && end.seq < event.seq &&
-      !recent.some(start => start.kind === 'turn_start' && sameTurn(start.turnId, final.turnId) && start.seq > end.seq && start.seq < event.seq));
+      sameTurn(end.turnId, finalTurnId) &&
+      !recent.some(start => start.kind === 'turn_start' && sameTurn(start.turnId, finalTurnId) && start.seq > end.seq &&
+        (end.seq < event.seq ? start.seq < event.seq : true)));
   };
   if (recent.some(event => {
     if (event === final || workSequence(event) <= seq || lateNote(event)) return false;
@@ -2158,24 +2446,31 @@ export async function readCompletedFinal(sessionId: string, conversationId: stri
       // request or conflicting generation is fresh work, not a trailing result.
       const owner = event.source === 'mcp' && event.call.attribution === 'request_id'
         ? recordedRequestTurn(entry.summary.requestTurns, event.call.requestId, conversationId) : undefined;
+      const ownerMatchesFinal = !!owner && !!finalTurnId && (sameTurn(owner.turnId, finalTurnId) ||
+        continuedRequestTurn(turns, owner.turnId, finalTurnId, Number.MAX_SAFE_INTEGER) === responseTurnId(turns, finalTurnId));
       return !(final.providerMessageId && (final.kind === 'turn_end' || final.state === 'final') && owner && owner.origin < seq &&
-        sameTurn(owner.turnId, final.turnId) && event.call.conversationId === conversationId &&
-        (!event.turnId || sameTurn(event.turnId, final.turnId)));
+        ownerMatchesFinal && event.call.conversationId === conversationId &&
+        (!event.turnId || sameTurn(event.turnId, finalTurnId) || sameTurn(event.turnId, owner.turnId)));
     }
     // The page's ten-minute check ends a turn as `stalled` when it never saw the end. After
     // ChatGPT's own final for that turn, the turn did end; nothing new happened (#1099).
-    const sameResponse = sameTurn(event.turnId, final.turnId) || (nativeFinal && reopenedAfterStall(event.turnId, final.turnId));
+    const sameResponse = sameTurn(eventTurnId(event), finalTurnId) || (nativeFinal && reopenedAfterStall(eventTurnId(event), finalTurnId));
     if (event.kind === 'turn_end') return !sameResponse ||
       (event.outcome !== 'completed' && !(event.outcome === 'stalled' && nativeFinal));
     // The first start of the final's own turn, recorded after that final: ChatGPT reported a fast
     // answer's end before the page opened the turn from the Send receipt (#1099). Not new work.
-    if (event.kind === 'turn_start') return !(nativeReopen && event === last) && !(sameResponse && event.turnId !== final.turnId) &&
-      !(event.source !== 'app' && !!final.turnId && event.turnId === final.turnId &&
-        entry.summary.timelineTurns?.[final.turnId]?.origin === positionOf(event));
+    if (event.kind === 'turn_start') {
+      // A duplicate document starts before the shared final. A retry can inherit the same
+      // response id from a late call, but its start follows the already-recorded final.
+      const duplicateDocumentStart = sameResponse && event.turnId !== finalTurnId && positionOf(event) < seq;
+      return !(nativeReopen && event === last) && !duplicateDocumentStart &&
+        !(event.source !== 'app' && !!finalTurnId && event.turnId === finalTurnId &&
+          turns?.[finalTurnId]?.origin === positionOf(event));
+    }
     if (event.kind === 'user_message') return !correction(event) && !(ownQuestion && event.messageId === ownQuestion);
     return event.kind === 'assistant_message' || event.kind === 'page_tool';
   })) return null;
-  return { messageId, turnId: final.turnId ?? null, completedAt, contentSeq: seq,
+  return { messageId, turnId: finalTurnId ?? null, completedAt, contentSeq: seq,
     text: final.kind === 'turn_end' ? '' : modelFacingText(final.message.text, final.renderedHtml) };
 }
 
@@ -2303,6 +2598,31 @@ export async function turnEndedDurably(
 }
 
 /**
+ * A question the app delivered (Goal or automatic Continue) remains app-owned even
+ * when every attempt at answering it failed before calling a local tool (#2163/#2168).
+ * Require a prior exactly attributed tool call from this same chat. A person's
+ * native question and another conversation's calls never grant recovery authority.
+ */
+export async function deliveredQuestionInWorkingChat(sessionId: string, conversationId: string, turnId: string): Promise<boolean> {
+  assertSessionId(sessionId);
+  await settleSessionWrites(sessionId);
+  const turns = (await getSession(sessionId))?.timelineTurns;
+  const questionId = turns?.[turnId]?.questionId;
+  if (!questionId) return false;
+  const [question] = await readRecentEventsFromDisk(sessionId, 1, {
+    kinds: ['user_message'], before: Number.POSITIVE_INFINITY,
+    acceptEvent: event => event.kind === 'user_message' && event.messageId === questionId
+  });
+  if (!question || !injectedUserMessage(question, turns)) return false;
+  const calls = await readRecentEventsFromDisk(sessionId, 1, {
+    kinds: ['tool_call'], before: Number.POSITIVE_INFINITY,
+    acceptEvent: call => call.kind === 'tool_call' && call.source === 'mcp' &&
+      call.call?.conversationId === conversationId && call.call.attribution === 'request_id'
+  });
+  return calls.length > 0;
+}
+
+/**
  * Recorded local execution by any turn that answered the same question as `turnId`.
  *
  * A reload can reopen a question as a new local turn with no work of its own — measured
@@ -2312,6 +2632,7 @@ export async function turnEndedDurably(
  */
 export async function questionHasMcpCall(sessionId: string, conversationId: string, turnId: string): Promise<boolean> {
   if (await turnHasMcpCall(sessionId, conversationId, turnId)) return true;
+  if (await deliveredQuestionInWorkingChat(sessionId, conversationId, turnId)) return true;
   const turns = (await getSession(sessionId))?.timelineTurns ?? {};
   const question = turns[turnId]?.questionId;
   if (!question) return false;
@@ -2459,6 +2780,7 @@ async function readRecentEventsFromDisk(
 
   const candidates: SessionEvent[] = [...rawTail];
   for (const message of messages.values()) {
+    if (message.kind === 'assistant_message' && message.retracted === true) continue;
     if (options.before !== undefined && sequence(message) >= options.before) continue;
     if (forward && sequence(message) <= options.after!) continue;
     if (options.kinds && !options.kinds.includes(message.kind)) continue;
@@ -2496,7 +2818,7 @@ export async function readActivityEvents(sessionId: string, since: number, limit
     const candidates = [...entry.tail, ...entry.messages.values()].sort((a, b) => a.seq - b.seq);
     const reset = cursor < entry.tailFrom && !(cursor === 0 && entry.tailFrom === 1);
     const selected = reset || cursor === 0
-      ? candidates.slice(-cap)
+      ? candidates.filter((event) => !(event.kind === 'assistant_message' && event.retracted === true)).slice(-cap)
       : candidates.filter((event) => event.seq >= cursor).slice(0, cap);
     // All canonical messages remain authoritative after tail eviction and message revision.
     let openingUserMessage: Extract<SessionEvent, { kind: 'user_message' }> | null = null;
@@ -2573,7 +2895,9 @@ export async function readEditReviewAsset(sessionId: string, assetId: string): P
 
 /** Retrieves one immutable, bounded edit artifact by its durable session/call/index identity. */
 
-export async function readToolEditReview(sessionId: string, callId: string, changeIndex: number): Promise<ToolEditReview | null> {
+export async function readToolEditReview(sessionId: string, callId: string, changeIndex: number,
+  allowed?: (event: Extract<SessionEvent, { kind: 'tool_call' }>, index: number) => Promise<boolean>
+): Promise<ToolEditReview | null> {
   assertSessionId(sessionId);
   if (!/^[0-9a-f-]{36}$/i.test(callId) || !Number.isSafeInteger(changeIndex) || changeIndex < 0 || changeIndex >= 64) return null;
   await settleSessionWrites(sessionId);
@@ -2589,6 +2913,7 @@ export async function readToolEditReview(sessionId: string, callId: string, chan
   try {
     const parsed = JSON.parse(data.toString('utf8')) as { before?: unknown; after?: unknown };
     if (typeof parsed.before !== 'string' || typeof parsed.after !== 'string') return null;
+    if (allowed && !await allowed(event, changeIndex)) return null;
     return { callId, changeIndex, path: change.path, added: change.added, removed: change.removed,
       baseText: parsed.before, currentText: parsed.after };
   } catch { return null; }
@@ -4150,13 +4475,15 @@ export async function writeAsset(
     }
     const used = await sessionAssetBytesOnDisk(sessionId);
     const globalUsed = await globalAssetBytesOnDisk();
-    if (used + data.length > MAX_SESSION_ASSET_BYTES) throw new Error('Session asset quota exceeded');
+    if (used + data.length > MAX_SESSION_ASSET_BYTES) throw new Error(SESSION_ASSET_QUOTA_EXCEEDED);
     if (globalUsed + data.length > globalAssetLimitBytes) {
       setRecordingStoreFull(true);
       throw new Error(GLOBAL_ASSET_QUOTA_EXCEEDED);
     }
     try {
       await fs.writeFile(target, data, { flag: 'wx' });
+      // A successful write, not merely an attempted write, re-arms the full-session warning.
+      sessionOverflowQuotaWarned.delete(sessionId);
       sessionAssetUsage.set(sessionId, used + data.length);
       globalAssetUsage = globalUsed + data.length;
       setRecordingStoreFull(false);
@@ -4304,7 +4631,10 @@ async function inspectVerifiedAssetFile(directory: VerifiedAssetsDirectory, name
 }
 
 /** Exact physical quota inventory. Directory entries, not caller paths, define the scope. */
-async function imageStorageInventory(collectImages = true): Promise<{ usedBytes: number; images: StoredImageFile[]; texts: StoredImageFile[] }> {
+async function imageStorageInventory(
+  collectImages = true,
+  onlySessionId?: string
+): Promise<{ usedBytes: number; images: StoredImageFile[]; texts: StoredImageFile[] }> {
   assertReady();
   let usedBytes = 0;
   const images: StoredImageFile[] = [];
@@ -4314,13 +4644,16 @@ async function imageStorageInventory(collectImages = true): Promise<{ usedBytes:
   try {
     const rootStat = await fs.lstat(root);
     if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
-      sessionAssetUsage.clear();
-      globalAssetUsage = 0;
+      if (!onlySessionId) {
+        sessionAssetUsage.clear();
+        globalAssetUsage = 0;
+      }
       return { usedBytes: 0, images: [], texts: [] };
     }
     sessions = await fs.opendir(root);
     for await (const session of sessions) {
       if (!session.isDirectory() || !/^[0-9a-z-]{8,64}$/i.test(session.name)) continue;
+      if (onlySessionId && session.name !== onlySessionId) continue;
       const assetsDir = await verifiedAssetsDirectory(session.name);
       if (!assetsDir) continue;
       let entries: Awaited<ReturnType<typeof fs.opendir>> | null = null;
@@ -4345,8 +4678,8 @@ async function imageStorageInventory(collectImages = true): Promise<{ usedBytes:
           if (!file) continue;
           sessionBytes += file.bytes;
           const { image: _image, ...stored } = file;
-          if (file.image) images.push({ sessionId: session.name, assetId: entry.name, ...stored });
-          else if (entry.name.endsWith('.txt')) texts.push({ sessionId: session.name, assetId: entry.name, ...stored, text: true });
+          if (entry.name.toLowerCase().endsWith('.txt')) texts.push({ sessionId: session.name, assetId: entry.name, ...stored, text: true });
+          else if (file.image) images.push({ sessionId: session.name, assetId: entry.name, ...stored });
         }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -4361,14 +4694,16 @@ async function imageStorageInventory(collectImages = true): Promise<{ usedBytes:
   } finally {
     await sessions?.close().catch(() => undefined);
   }
-  sessionAssetUsage.clear();
-  for (const [sessionId, bytes] of usage) sessionAssetUsage.set(sessionId, bytes);
-  globalAssetUsage = usedBytes;
+  if (!onlySessionId) {
+    sessionAssetUsage.clear();
+    for (const [sessionId, bytes] of usage) sessionAssetUsage.set(sessionId, bytes);
+    globalAssetUsage = usedBytes;
+  }
   return { usedBytes, images, texts };
 }
 
 function sameStoredImage(file: StoredImageFile, observed: VerifiedAssetFile): boolean {
-  return observed.image === !file.text && observed.dev === file.dev && observed.ino === file.ino && observed.bytes === file.bytes;
+  return (file.text || observed.image) && observed.dev === file.dev && observed.ino === file.ino && observed.bytes === file.bytes;
 }
 
 /**
@@ -4440,16 +4775,20 @@ function retireImageReferences(event: CanonicalEvent, selected: ReadonlySet<stri
   return { ...event, call: { ...event.call, assets: retainedAssets(event.call.assets, retiredImageAssetIds), retiredImageAssetIds } };
 }
 
-/** Every long-text file name an event mentions anywhere, including in its prose. */
+/** Every active long-text file name an event mentions anywhere (excluding retirement tombstones). */
 function mentionedTextAssetIds(event: SessionEvent): string[] {
-  return JSON.stringify(event).match(/[0-9a-f]{8,64}\.txt/g) ?? [];
+  const active =
+    event.kind === 'user_message' || event.kind === 'assistant_message'
+      ? { ...event, retiredTextAssetIds: undefined, retiredImageAssetIds: undefined }
+      : event.kind === 'tool_call'
+        ? { ...event, call: { ...event.call, retiredImageAssetIds: undefined } }
+        : event;
+  return JSON.stringify(active).match(/[0-9a-f]{8,64}\.txt/g) ?? [];
 }
 
 /** The head stays; the note says the rest was removed instead of naming a file that is gone. */
 function retireStoredText(stored: StoredText, selected: ReadonlySet<string>): StoredText {
-  if (!stored.assetId || !selected.has(stored.assetId)) return stored;
-  const { assetId, ...rest } = stored;
-  return { ...rest, text: stored.text.replace(`more characters stored in full as ${assetId}]`, 'more characters removed to free storage]') };
+  return retireTextField(stored, selected).stored;
 }
 
 function retireTextReferences(event: CanonicalEvent, selected: ReadonlySet<string>): CanonicalEvent | null {
@@ -4467,10 +4806,14 @@ function retireTextReferences(event: CanonicalEvent, selected: ReadonlySet<strin
     return { ...event, call: { ...event.call, args, result, ...(changes ? { changes } : {}) } };
   }
   if (event.kind !== 'user_message' && event.kind !== 'assistant_message') return null;
-  const message = retireStoredText(event.message, selected);
-  const renderedHtml = event.kind === 'assistant_message' && event.renderedHtml ? retireStoredText(event.renderedHtml, selected) : undefined;
-  if (message === event.message && (event.kind !== 'assistant_message' || renderedHtml === event.renderedHtml)) return null;
-  return event.kind === 'assistant_message' ? { ...event, message, ...(renderedHtml ? { renderedHtml } : {}) } : { ...event, message };
+  const message = retireTextField(event.message, selected);
+  const renderedHtml = event.kind === 'assistant_message' && event.renderedHtml ? retireTextField(event.renderedHtml, selected) : null;
+  const newlyRetired = [...message.retiredIds, ...(renderedHtml?.retiredIds ?? [])];
+  if (!newlyRetired.length) return null;
+  const retiredTextAssetIds = mergedRetiredAssetIds(event.retiredTextAssetIds, newlyRetired);
+  return event.kind === 'assistant_message'
+    ? { ...event, message: message.stored, ...(renderedHtml ? { renderedHtml: renderedHtml.stored } : {}), ...(retiredTextAssetIds ? { retiredTextAssetIds } : {}) }
+    : { ...event, message: message.stored, ...(retiredTextAssetIds ? { retiredTextAssetIds } : {}) };
 }
 
 /**
@@ -4548,18 +4891,55 @@ async function chooseFromOldChats(inventory: { images: StoredImageFile[]; texts:
   return chosen;
 }
 
-export function getImageStorage(): Promise<ImageStorageInfo> {
+/** Metadata-only per-chat asset breakdown so storage dialogs can separate images from long texts. */
+async function sessionAssetBreakdown(sessionId: string): Promise<SessionImageStorageInfo> {
+  assertSessionId(sessionId);
+  const assetsDir = await verifiedAssetsDirectory(sessionId);
+  let imageBytes = 0;
+  let textBytes = 0;
+  if (assetsDir) {
+    let entries: Awaited<ReturnType<typeof fs.opendir>> | null = null;
+    try {
+      entries = await fs.opendir(assetsDir.path);
+      for await (const entry of entries) {
+        if (!entry.isFile() || !/^[0-9a-f]{8,64}\.(?:bin|png|jpg|txt)$/i.test(entry.name)) continue;
+        try {
+          const stat = await fs.lstat(path.join(assetsDir.path, entry.name));
+          if (!stat.isFile() || stat.isSymbolicLink()) continue;
+          if (entry.name.toLowerCase().endsWith('.txt')) textBytes += stat.size;
+          else imageBytes += stat.size;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    } finally {
+      await entries?.close().catch(() => undefined);
+    }
+  }
+  return { sessionId, usedBytes: imageBytes + textBytes, limitBytes: MAX_SESSION_ASSET_BYTES, imageBytes, textBytes };
+}
+
+export function getImageStorage(sessionId?: string): Promise<ImageStorageInfo> {
   return enqueueAssetOperation(async () => {
     assertReady();
     // Asset writes and cleanup already maintain this quota authority under the same queue.
     const usedBytes = globalAssetUsage ?? (await imageStorageInventory(false)).usedBytes;
-    return { usedBytes, limitBytes: globalAssetLimitBytes };
+    if (!sessionId) return { usedBytes, limitBytes: globalAssetLimitBytes };
+    return { usedBytes, limitBytes: globalAssetLimitBytes, session: await sessionAssetBreakdown(sessionId) };
   });
 }
 
 /** Explicit user cleanup. No automatic eviction and no alternate cache can bypass the chosen cap. */
-export async function clearImageStorage(mode: ImageStorageClearMode): Promise<ImageStorageClearResult> {
+export async function clearImageStorage(mode: ImageStorageClearMode, sessionId?: string): Promise<ImageStorageClearResult> {
   assertReady();
+  if (mode === 'session-images' || mode === 'session-texts') {
+    if (!sessionId) throw new Error('Session id required for per-chat cleanup');
+    assertSessionId(sessionId);
+  } else if (sessionId) {
+    assertSessionId(sessionId);
+  }
   // This synchronous edge separates already-admitted writers from writes initiated after the
   // explicit cleanup request, including callers that are still waiting on the asset queue.
   const cleanupEpoch = ++assetMutationEpoch;
@@ -4577,10 +4957,14 @@ export async function clearImageStorage(mode: ImageStorageClearMode): Promise<Im
   // Claim the existing asset queue before inspecting disk. Prior writes finish first; later writes
   // wait until references are retired and selected files are gone.
   const cleanup = enqueueAssetOperation(async () => {
+    const deletedKeys = new Set<string>();
     try {
-      const inventory = await imageStorageInventory();
+      const scopedSessionId = mode === 'session-images' || mode === 'session-texts' ? sessionId : undefined;
+      const inventory = await imageStorageInventory(true, scopedSessionId);
       const chosen: StoredImageFile[] = [];
       if (mode === 'old-chats-gib') chosen.push(...await chooseFromOldChats(inventory));
+      else if (mode === 'session-images') chosen.push(...inventory.images.filter((file) => file.sessionId === sessionId));
+      else if (mode === 'session-texts') chosen.push(...inventory.texts.filter((file) => file.sessionId === sessionId));
       else {
         const ordered = [...inventory.images].sort((left, right) =>
           left.mtimeMs - right.mtimeMs || left.sessionId.localeCompare(right.sessionId) || left.assetId.localeCompare(right.assetId));
@@ -4598,18 +4982,43 @@ export async function clearImageStorage(mode: ImageStorageClearMode): Promise<Im
       let removedFiles = 0;
       for (const file of chosen) {
         const identity = `${file.sessionId}\u0000${file.assetId}`;
-        if (!deletable.has(identity)) continue;
+        const key = localAssetKey(file.sessionId, file.assetId);
+        if (!deletable.has(identity)) {
+          // Cleanup vetoed deletion, so the retained file must remain admissible to concurrent writers.
+          if (removedAssetEpoch.get(key) === cleanupEpoch) removedAssetEpoch.delete(key);
+          continue;
+        }
         const removed = await deleteSelectedImage(file);
         if (!removed) continue;
+        deletedKeys.add(key);
         freedBytes += removed;
         removedFiles += 1;
       }
       sessionAssetUsage.clear();
       globalAssetUsage = null;
-      const after = await imageStorageInventory(false);
-      if (after.usedBytes < globalAssetLimitBytes) setRecordingStoreFull(false);
-      return { freedBytes, removedFiles, usedBytes: after.usedBytes, limitBytes: globalAssetLimitBytes };
+      let usedBytes: number | null = null;
+      try {
+        const after = await imageStorageInventory(false);
+        usedBytes = after.usedBytes;
+        if (usedBytes < globalAssetLimitBytes) setRecordingStoreFull(false);
+      } catch (err) {
+        logWarn(`recording storage cleanup completed, but global recount failed: ${(err as Error).message}`);
+      }
+      if (!sessionId) return { freedBytes, removedFiles, usedBytes, limitBytes: globalAssetLimitBytes };
+      return {
+        freedBytes,
+        removedFiles,
+        usedBytes,
+        limitBytes: globalAssetLimitBytes,
+        session: await sessionAssetBreakdown(sessionId).catch((err) => {
+          logWarn(`session ${sessionId}: post-cleanup breakdown failed: ${(err as Error).message}`);
+          return undefined;
+        })
+      };
     } catch (error) {
+      for (const [key, epoch] of removedAssetEpoch) {
+        if (epoch === cleanupEpoch && !deletedKeys.has(key)) removedAssetEpoch.delete(key);
+      }
       rejectSelection(error);
       throw error;
     }
@@ -4636,6 +5045,7 @@ export async function clearImageStorage(mode: ImageStorageClearMode): Promise<Im
 
 function invalidateAssetUsage(sessionId: string): void {
   sessionAssetUsage.delete(sessionId);
+  sessionOverflowQuotaWarned.delete(sessionId);
   globalAssetUsage = null;
 }
 
@@ -4686,7 +5096,15 @@ export async function writeOverflowText(sessionId: string, text: string): Promis
     return asset.id;
   } catch (err) {
     // The full store is reported once, as a state; every other reason is worth its own line.
-    if ((err as Error).message !== GLOBAL_ASSET_QUOTA_EXCEEDED) logWarn(`session ${sessionId}: overflow text not stored: ${(err as Error).message}`);
+    if ((err as Error).message === SESSION_ASSET_QUOTA_EXCEEDED) {
+      // A long-lived session can reject thousands of overflows; log this full interval once.
+      if (!sessionOverflowQuotaWarned.has(sessionId)) {
+        sessionOverflowQuotaWarned.add(sessionId);
+        logWarn(`session ${sessionId}: overflow text not stored: ${SESSION_ASSET_QUOTA_EXCEEDED}`);
+      }
+    } else if ((err as Error).message !== GLOBAL_ASSET_QUOTA_EXCEEDED) {
+      logWarn(`session ${sessionId}: overflow text not stored: ${(err as Error).message}`);
+    }
     return null;
   }
 }
@@ -4789,7 +5207,9 @@ export async function deleteSession(id: string): Promise<void> {
 /** Test seam: forgets in-memory state without touching the files. */
 export function resetSessionStoreForTests(): void {
   recentUnreadableWarned.clear();
+  sessionOverflowQuotaWarned.clear();
   latestQuestionCache.clear();
+  rejectedPromotedFinalLogRevision.clear();
   latestQuestionScans.clear();
   for (const entry of open.values()) if (entry.metaTimer) clearTimeout(entry.metaTimer);
   open.clear();
@@ -4814,6 +5234,7 @@ export function resetSessionStoreForTests(): void {
 export function unsetSessionRootForTests(): void {
   root = '';
   recentUnreadableWarned.clear();
+  sessionOverflowQuotaWarned.clear();
   sessionAssetUsage.clear();
   traceCache.clear();
   globalAssetUsage = null;

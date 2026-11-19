@@ -9,6 +9,8 @@ This self-contained Skill embeds the complete contents of the eight installed EC
 
 Use the engineering loop as the umbrella. Follow search-first, test-first, security review and verification when relevant; delegate workers only when beneficial and available; document confirmed lessons only with permission; hand off context when needed. Avoid unnecessary phases for tiny changes. Respect the user, current permissions and project rules. Report test evidence, not guesses.
 
+For iOS jailbreak or tweak tasks, inspect the installed `/ios-tweak-development` Skill when available and then select only complementary ECC Skills; do not substitute generic iOS app guidance for device-specific jailbreak evidence. Prefer the user's existing project-specific Skills (`appfirewall`, `jb-p1lot` etc.) when they actually match the project. Never assume those optional Skills exist or that their stored device identities remain current.
+
 ## Contextual routing for the 25 verified ECC Skills
 
 The eight embedded workflows remain the baseline. For every task using `/ecc-all`, independently decide which specialized ECC Skills genuinely improve the work, based on the actual request, project language/framework and inspected evidence. This is **instruction-level orchestration**, not a new CoS automatic Skills selection engine or a guarantee of simultaneous Skill injection.
@@ -60,12 +62,15 @@ Adapted from ECC v2.2.3 by Affaan Mustafa (MIT): https://github.com/affaan-m/ECC
 # Engineering loop
 
 1. Establish the requested outcome, acceptance criteria and constraints. Inspect the actual project and its instructions.
+   For existing issues, reconcile the issue description with verified progress in later comments; an unverified success claim is not a completed phase.
 2. For substantial changes, publish a plan using the available CoS update_plan tool. Keep one step active.
 3. Search the existing project and relevant tools before adding a dependency or a new abstraction.
 4. Reproduce defects and write meaningful regression tests when the change warrants them. Implement the smallest correct design.
 5. Inspect the diff and test evidence. For independent reviews, delegate a bounded task through CoS agents when enabled.
 6. Run build, typecheck, tests and security checks appropriate to the repository. Report which checks passed, failed or were unavailable.
 7. Record durable, reusable discoveries in a project document or Skill only when the user wants them retained. Close with changed files and limitations.
+
+At handoff, preserve the current branch, uncommitted work, tests actually run, remaining prerequisites and the next acceptance check. Never rewrite another agent's or the user's changes merely to make the worktree look clean.
 
 Use /ecc-search-first, /ecc-test-first, /ecc-verification, /ecc-security-review and /ecc-lessons-learned for detailed phases. Never claim a check passed without running it.
 
@@ -99,6 +104,8 @@ Adapted from ECC v2.2.3 by Affaan Mustafa (MIT): https://github.com/affaan-m/ECC
 4. Run the focused test, relevant neighboring tests and the type checker or build. Check empty, invalid and concurrent paths when applicable.
 5. Inspect the diff for unnecessary changes, brittle tests and behavior that the test still misses.
 
+For jailbreak tweaks, a host or simulated test does not prove that the hook loads or behaves correctly on a physical jailbreak device. Distinguish host logic, compile, package, runtime load and live acceptance tests; isolate failures before deployment and preserve a rollback path.
+
 For purely cosmetic or very small reversible edits, apply the project's testing guidance instead of writing a test that only mirrors the implementation. Report what actually ran.
 
 ---
@@ -116,6 +123,8 @@ Adapted from ECC v2.2.3 by Affaan Mustafa (MIT): https://github.com/affaan-m/ECC
 5. Inspect git diff and git status; do not reset or clean unrelated work.
 6. Summarize evidence as build / types / tests / security / diff, each with PASS, FAIL or NOT RUN plus the reason.
 
+For deployable software, report built, installed, loaded and behaviorally tested as separate states. A signed package, passing simulator or UI screenshot cannot establish all four. Record the exact artifact digest and target environment for device-specific changes.
+
 Only call work ready if the relevant gates passed. A command's launch or a summary from another agent is not a passing test result.
 
 ---
@@ -127,6 +136,8 @@ Adapted from ECC v2.2.3 by Affaan Mustafa (MIT): https://github.com/affaan-m/ECC
 # Agent and repository security review
 
 Review only files and systems within the approved scope. Identify the active instruction files, MCP/plugin configuration, generated scripts and tool permissions. Trace untrusted text that may reach a shell, URL, filesystem path or privileged tool. Check for hardcoded secrets without disclosing values, dangerous wildcard grants, silent failures, unaudited downloads and prompt-injection escalation paths.
+
+Minimize tool output and stored observations. When reviewing command logs, hooks or continuous-learning capture, check both keyword-labelled and value-shaped secrets (API keys, JWTs and PEM private keys), log permissions, retention, rotation and explicit opt-in. Do not echo secret-bearing samples in reports. Treat edits to agent settings, hook gates and approval switches as security-sensitive even when they are first-time file writes.
 
 For each verified problem, provide severity, file/line, a concrete exploit or failure path and the smallest safe mitigation. Prefer static review first. If a trusted AgentShield installation is already available, it may supplement the review; do not treat it as integrated into CoS or run a remote npx command automatically. Never make security-sensitive edits without checking what they break.
 
@@ -173,5 +184,7 @@ Adapted from ECC v2.2.3 by Affaan Mustafa (MIT): https://github.com/affaan-m/ECC
 # Strategic context handoff
 
 At a meaningful milestone or when the conversation approaches its context limit, prepare a handoff containing: objective and user constraints; verified files/commits and test output; decisions with reasons; current worktree state; unresolved problems and the exact next action. Distinguish evidence from intentions.
+
+For tracked issues, reconcile the body, later comments and current code; identify stale blockers separately from still-open prerequisites. On Windows, identify the actual project directory rather than treating different PowerShell/Git Bash path spellings as different projects. Do not erase prior session history or replace an existing handoff merely to start a new phase. Exclude secrets and unnecessary private log payloads.
 
 Use CoS Compact & Resume when available so the durable local session and its ownership survive the provider-chat switch. Do not run a generic Claude Code /compact command or create unrelated browser conversations. Keep the handoff concise, precise, and sufficient for a fresh coding agent to continue without repeating completed work.

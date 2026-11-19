@@ -13,4 +13,6 @@ Adapted from ECC v2.2.3 by Affaan Mustafa (MIT): https://github.com/affaan-m/ECC
 4. Run the focused test, relevant neighboring tests and the type checker or build. Check empty, invalid and concurrent paths when applicable.
 5. Inspect the diff for unnecessary changes, brittle tests and behavior that the test still misses.
 
+For jailbreak tweaks, a host or simulated test does not prove that the hook loads or behaves correctly on a physical jailbreak device. Distinguish host logic, compile, package, runtime load and live acceptance tests; isolate failures before deployment and preserve a rollback path.
+
 For purely cosmetic or very small reversible edits, apply the project's testing guidance instead of writing a test that only mirrors the implementation. Report what actually ran.

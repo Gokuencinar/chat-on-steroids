@@ -3,10 +3,12 @@ import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const source = readFileSync(new URL('../extension/chatgpt-dom.js', import.meta.url), 'utf8');
+const fiberSource = readFileSync(new URL('../extension/fiber.js', import.meta.url), 'utf8');
 interface DomApi {
   insertPrompt(text: string, mode?: boolean | 'append', failure?: (reason: string) => void): boolean;
   enterProject(entry: { id: string; sourceConversationId: string }, current?: () => boolean,
     failure?: (reason: string) => void): Promise<boolean>;
+  setConnectorApps(value: { core?: Array<{ appId: string; linkId: string | null; name: string | null }> } | null): boolean;
   composer(): HTMLElement | null;
   composerText(box?: Element | null): string;
   composerActions(): { host: HTMLElement; before: HTMLElement | null } | null;
@@ -16,13 +18,14 @@ interface DomApi {
   temporaryChatReady(): boolean;
   confirmTemporaryChatIntroduction(): void;
   errors(): Array<{ text: string; recoverable: boolean; blocking?: boolean }>;
-  captureComposerDraft(text: string, current?: () => boolean): { current(): boolean; clear(): Promise<boolean>; withdraw(): boolean; dispose(): void; attachments(nodes: Element[]): void };
+  captureComposerDraft(text: string, current?: () => boolean): { current(): boolean; clear(): Promise<boolean>; withdraw(): boolean; dispose(): void; attachments(nodes: Element[]): void; mention(path: string): void };
   visibleModelSelection(): { model: string; reasoningEffort?: string } | null;
   hasComposerAttachments(): boolean;
   stopGeneration(current: () => boolean): boolean;
   inspectModelSettings(current?: () => boolean, failure?: (reason: string) => void): Promise<Array<{id: string; label: string; efforts: string[]}> | null>;
   send(options?: { acceptanceTimeoutMs?: number; stillCurrent?: () => boolean; beforeSend?: () => Promise<boolean>;
-    mention?: { path: string; name: string } | null; explain?: (why: string) => void }): Promise<boolean>;
+    mention?: { path: string; name: string } | null; explain?: (why: string) => void;
+    onClick?: () => void; onMentionAdded?: (path: string) => void }): Promise<boolean>;
   selectModelSettings(model: string | null, effort: string | null, current?: () => boolean): Promise<boolean>;
   uploadImages(images: Array<{ name: string; dataUrl: string }>, current?: () => boolean, draft?: ReturnType<DomApi['captureComposerDraft']>, files?: File[]): Promise<boolean>;
   messages(): Array<{ id: string; role: 'user' | 'assistant'; text: string; turnId: string | null }>;
@@ -513,7 +516,7 @@ describe('native Project entry readiness', () => {
     const entered = api.enterProject(entry, undefined, failure);
     await vi.advanceTimersByTimeAsync(12_500);
     expect(await entered).toBe(false);
-    expect(failure).toHaveBeenCalledWith('transition-timeout:last=composer-not-ready');
+    expect(failure).toHaveBeenCalledWith('transition-timeout:last=composer-not-ready:draft=no-editor:clears=0:chips=0');
   });
 
   // #2068: within one tab ChatGPT keeps the Project home's text after it was sent, so the next resume
@@ -558,7 +561,49 @@ describe('native Project entry readiness', () => {
     expect(await entered).toBe(cleared);
     if (cleared) expect(box.textContent).toBe('');
     else {
-      expect(failure).toHaveBeenCalledWith('transition-timeout:last=composer-not-ready');
+      // What kept it is said in the reason (#2159): a person's words and a brief this page never typed are not the same thing.
+      expect(failure).toHaveBeenCalledWith(`transition-timeout:last=composer-not-ready:draft=${kind === 'person' ? 'other' : 'brief-foreign'}:clears=0:chips=0`);
+      expect(box.textContent?.length).toBeGreaterThan(0);
+    }
+  });
+
+  // #2159 / upstream #2162: a Project home also keeps the first app-authored
+  // [[COS_CONTEXT]] message after it was sent, sometimes with the connector label.
+  it.each([
+    ['the first app message with its connector label', 'own', ' Chat On Steroids Core', true],
+    ['the first app message without a label', 'own', '', true],
+    ['a foreign connector label', 'own', ' Some Other App', false],
+    ['a person\'s appended note', 'own', '\n\nCheck the SMTP port too.', false],
+    ['a similar message the app never typed', 'foreign', ' Chat On Steroids Core', false]
+  ] as const)('on the Project home, recovers %s only when app-owned', async (_name, kind, suffix, cleared) => {
+    const typed = '[[COS_CONTEXT:21006]]You are a coding agent working with the user.\n\nRoots: /project\n[[/COS_CONTEXT]]Compaction live test: reply with exactly PROJ-OK-1.';
+    document.execCommand = (command: string, _ui?: boolean, value?: string) => {
+      const selection = document.getSelection();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (!range) return false;
+      if (command === 'delete') { range.deleteContents(); return true; }
+      if (command !== 'insertHTML') return false;
+      range.deleteContents();
+      const template = document.createElement('template');
+      template.innerHTML = value || '';
+      range.insertNode(template.content);
+      return true;
+    };
+    const link = sourceLink();
+    box.textContent = '';
+    if (kind === 'own') { expect(api.insertPrompt(typed, true)).toBe(true); box.textContent = ''; }
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      dom.reconfigure({ url: projectUrl });
+      box.replaceChildren(...(typed + suffix).split(/\n\n/).map(part => { const p = document.createElement('p'); p.textContent = part; return p; }));
+    });
+    const failure = vi.fn();
+    const entered = api.enterProject(entry, undefined, failure);
+    await vi.advanceTimersByTimeAsync(12_500);
+    expect(await entered).toBe(cleared);
+    if (cleared) expect(box.textContent).toBe('');
+    else {
+      expect(failure).toHaveBeenCalledWith('transition-timeout:last=composer-not-ready:draft=context-foreign:clears=0:chips=0');
       expect(box.textContent?.length).toBeGreaterThan(0);
     }
   });
@@ -606,7 +651,65 @@ describe('native Project entry readiness', () => {
     const entered = api.enterProject(entry, undefined, failure);
     await vi.advanceTimersByTimeAsync(12_500);
     expect(await entered).toBe(cleared);
-    if (!cleared) expect(failure).toHaveBeenCalledWith('transition-timeout:last=composer-not-ready');
+    // The app knows this brief and still gave up: the reason says it was the limit on clears, not the recognition.
+    if (!cleared) expect(failure).toHaveBeenCalledWith('transition-timeout:last=composer-not-ready:draft=brief-own:clears=3:chips=0');
+  });
+
+  // #2159 (2.1.53, the reporter's Project home): the draft ChatGPT keeps ends with the connector mention as a chip that
+  // names the app as it is called now. An app renamed in ChatGPT shows under a name the app does not list, but the
+  // chip carries the app's id, and the app proved that id is its own. Another app's chip is not.
+  it.each([
+    ['this installation\'s own app, renamed in ChatGPT', 'asdk_app_6ac261da79588191af4e6096fadeeee2', '', true, 'brief-own', 1],
+    ['an app that is not this installation\'s', 'asdk_app_00000000000000000000000000000000', '', false, 'brief-foreign', 1],
+    // CodeRabbit on #2185: the foreign chip's label would pass for a connector name once the own chip is gone.
+    ['this installation\'s own app, renamed, and then another app named like a connector', 'asdk_app_6ac261da79588191af4e6096fadeeee2', 'Chat On Steroids Core', false, 'brief-foreign', 2]
+  ] as const)('on the Project home, clears a brief that ends with the mention chip of %s only when its id is the app\'s own', async (_name, chipId, foreignLabel, cleared, kind, chips) => {
+    const { resumeBootstrapText } = await import('../src/main/session/handoff.js');
+    const brief = resumeBootstrapText('# TASK — the original goal\n\nShip the mail service.', 'pTYR0VjLJ5Xtz2FHFqajqA');
+    document.execCommand = (command: string, _ui?: boolean, value?: string) => {
+      const selection = document.getSelection();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (!range) return false;
+      if (command === 'delete') { range.deleteContents(); return true; }
+      if (command !== 'insertHTML') return false;
+      range.deleteContents();
+      const template = document.createElement('template');
+      template.innerHTML = value || '';
+      range.insertNode(template.content);
+      return true;
+    };
+    api.setConnectorApps({ core: [{ appId: 'asdk_app_6ac261da79588191af4e6096fadeeee2', linkId: null, name: 'Handoff Helper' }] });
+    const link = sourceLink();
+    box.textContent = '';
+    expect(api.insertPrompt(brief, true)).toBe(true);
+    box.textContent = '';
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      dom.reconfigure({ url: projectUrl });
+      const paragraphs = brief.split(/\n\n/).map(part => { const p = document.createElement('p'); p.textContent = part; return p; });
+      const chip = document.createElement('span');
+      chip.setAttribute('app-mention-path', `app://${chipId}`);
+      chip.setAttribute('data-prompt-link-href', `app://${chipId}`);
+      chip.innerHTML = '<span class="Label">Handoff Helper</span>';
+      paragraphs.at(-1)!.append(chip);
+      if (foreignLabel) {
+        const foreign = document.createElement('span');
+        foreign.setAttribute('app-mention-path', 'app://asdk_app_00000000000000000000000000000000');
+        foreign.setAttribute('data-prompt-link-href', 'app://asdk_app_00000000000000000000000000000000');
+        foreign.innerHTML = `<span class="Label">${foreignLabel}</span>`;
+        paragraphs.at(-1)!.append(foreign);
+      }
+      box.replaceChildren(...paragraphs);
+    });
+    const failure = vi.fn();
+    const entered = api.enterProject(entry, undefined, failure);
+    await vi.advanceTimersByTimeAsync(12_500);
+    expect(await entered).toBe(cleared);
+    if (cleared) expect(box.textContent).toBe('');
+    else {
+      expect(failure).toHaveBeenCalledWith(`transition-timeout:last=composer-not-ready:draft=${kind}:clears=0:chips=${chips}`);
+      expect(box.textContent?.length).toBeGreaterThan(0);
+    }
   });
 
   it('reports visible source turns as the last observation when the Project transition times out', async () => {
@@ -624,9 +727,100 @@ describe('native Project entry readiness', () => {
     expect(failure).toHaveBeenCalledWith('transition-timeout:last=source-turns-remain');
   });
 
+  // CodeRabbit on #2190: the source chat and the Project home are two places ChatGPT can put a draft back into. Three
+  // clears spent in the source chat must not leave the Project home's restored brief without its own.
+  it('clears a brief restored in the Project home even after three clears were spent in the source chat', async () => {
+    const { resumeBootstrapText } = await import('../src/main/session/handoff.js');
+    const brief = resumeBootstrapText('# TASK — the original goal\n\nShip the mail service.', 'pTYR0VjLJ5Xtz2FHFqajqA');
+    const request = '[[CLF-HANDOFF:9cY6SN6A7R4hDbXp7mNVCg]]\n\nChat On Steroids is compacting this conversation. Write the handoff as one reply.';
+    document.execCommand = (command: string, _ui?: boolean, value?: string) => {
+      const selection = document.getSelection();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (!range) return false;
+      if (command === 'delete') { range.deleteContents(); return true; }
+      if (command !== 'insertHTML') return false;
+      range.deleteContents();
+      const template = document.createElement('template');
+      template.innerHTML = value || '';
+      range.insertNode(template.content);
+      return true;
+    };
+    const put = (text: string) => box.replaceChildren(...text.split(/\n\n/).map(part => { const p = document.createElement('p'); p.textContent = part; return p; }));
+    box.textContent = '';
+    expect(api.insertPrompt(brief, true)).toBe(true);
+    box.textContent = '';
+    expect(api.insertPrompt(request, true)).toBe(true);
+    put(request);
+    const link = sourceLink();
+    // The Project link is not on the page yet, so the entry keeps waiting in the source chat while ChatGPT puts the
+    // request back twice after the first clear: three clears in all, the whole budget.
+    const parent = link.parentNode as Node;
+    link.remove();
+    setTimeout(() => parent.appendChild(link), 1_000);
+    let clicked = false, restores = 2;
+    const restore = setInterval(() => { if (!clicked && restores > 0 && box.textContent === '') { restores--; put(request); } }, 100);
+    link.addEventListener('click', event => {
+      event.preventDefault(); clicked = true;
+      dom.reconfigure({ url: projectUrl });
+      put(brief);
+    });
+    const failure = vi.fn();
+    const entered = api.enterProject(entry, undefined, failure);
+    await vi.advanceTimersByTimeAsync(61_000);
+    clearInterval(restore);
+    const result = await entered;
+    expect(failure.mock.calls).toEqual([]);
+    expect(result).toBe(true);
+    expect(box.textContent).toBe('');
+  });
+
+  // 2026-11-14 (Windows VM, second Compact & Resume in one Project, 2.1.53): ChatGPT put the handoff request the app had
+  // just sent back into the source chat's composer as a draft. The entry waits for an empty source editor before its one
+  // click, so it gave up after 60 s ("source-not-ready", nothing sent). A composer holding only the handoff request this
+  // app typed, unchanged, is the app's own text like a brief: emptied; anything a person changed or wrote stays.
   it.each([
-    ['missing', 'source-ready-timeout:last=source-not-ready'],
-    ['draft', 'source-ready-timeout:last=source-not-ready'],
+    ['the handoff request this app typed', 'own', true],
+    ['that request with a person\'s words added', 'edited', false],
+    ['a handoff request this app never typed', 'foreign', false]
+  ] as const)('before the click, empties a source composer that holds %s only when it is the app\'s own', async (_name, kind, cleared) => {
+    const typed = '[[CLF-HANDOFF:9cY6SN6A7R4hDbXp7mNVCg]]\n\nChat On Steroids is compacting this conversation. Write the handoff as one reply.';
+    document.execCommand = (command: string, _ui?: boolean, value?: string) => {
+      const selection = document.getSelection();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (!range) return false;
+      if (command === 'delete') { range.deleteContents(); return true; }
+      if (command !== 'insertHTML') return false;
+      range.deleteContents();
+      const template = document.createElement('template');
+      template.innerHTML = value || '';
+      range.insertNode(template.content);
+      return true;
+    };
+    const link = sourceLink();
+    box.textContent = '';
+    if (kind !== 'foreign') expect(api.insertPrompt(typed, true)).toBe(true);
+    const left = kind === 'edited' ? `${typed}\n\nAlso list the open pull requests.` : typed;
+    box.replaceChildren(...left.split(/\n\n/).map(part => { const p = document.createElement('p'); p.textContent = part; return p; }));
+    let clicks = 0;
+    link.addEventListener('click', event => {
+      event.preventDefault(); clicks++;
+      dom.reconfigure({ url: projectUrl });
+      box.textContent = '';
+    });
+    const failure = vi.fn();
+    const entered = api.enterProject(entry, undefined, failure);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(await entered).toBe(cleared);
+    expect(clicks).toBe(cleared ? 1 : 0);
+    if (!cleared) {
+      expect(failure).toHaveBeenCalledWith('source-ready-timeout:last=source-not-ready:draft=handoff-foreign:clears=0:chips=0');
+      expect(box.textContent?.length).toBeGreaterThan(0);
+    }
+  });
+
+  it.each([
+    ['missing', 'source-ready-timeout:last=source-not-ready:draft=no-editor:clears=0:chips=0'],
+    ['draft', 'source-ready-timeout:last=source-not-ready:draft=other:clears=0:chips=0'],
     ['cancelled', 'current-lost'],
     ['foreign-route', 'wrong-route-before-click']
   ])('never clicks an unready or retired source: %s', async (reason, expectedFailure) => {
@@ -1007,6 +1201,107 @@ describe('Core app mention on app-owned sends (#861)', () => {
     expect(await api.send()).toBe(true);
     expect(insert).not.toHaveBeenCalledWith('insertHTML', expect.anything(), expect.anything());
   });
+  it('aborts send-not-ready without firing onClick or clicking when Send is re-rendered while beforeSend awaited', async () => {
+    let clicked = 0;
+    let clickHooks = 0;
+    const reasons: string[] = [];
+    button.addEventListener('click', () => { clicked++; });
+    const beforeSend = async () => {
+      const fresh = button.cloneNode(true) as HTMLButtonElement;
+      fresh.addEventListener('click', () => { clicked++; });
+      button.replaceWith(fresh);
+      return true;
+    };
+    expect(await sendMention({
+      beforeSend,
+      onClick: () => { clickHooks++; },
+      explain: why => reasons.push(why)
+    })).toBe(false);
+    expect(clicked).toBe(0);
+    expect(clickHooks).toBe(0);
+    expect(reasons).toEqual(['send-not-ready']);
+  });
+  it('waits for a transiently disabled Send control after mention settle without re-calling beforeSend', async () => {
+    const editor = redrawingEditor(false);
+    let authCalls = 0;
+    let clickHooks = 0;
+    let sent = false;
+    const oldExec = document.execCommand;
+    document.execCommand = (command, ui, value) => {
+      const ok = oldExec(command, ui, value);
+      if (command === 'insertHTML') {
+        setTimeout(() => {
+          const drawn = document.createElement('span');
+          drawn.setAttribute('data-prompt-link-href', mention.path);
+          drawn.setAttribute('app-mention-path', mention.path);
+          drawn.setAttribute('contenteditable', 'false');
+          drawn.textContent = mention.name;
+          box.append(drawn);
+          editor.drawn = drawn;
+          button.disabled = true;
+          setTimeout(() => { button.disabled = false; }, 20);
+        }, 0);
+      }
+      return ok;
+    };
+    button.addEventListener('click', () => {
+      sent = true;
+      dom.reconfigure({ url: 'https://chatgpt.com/c/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' });
+      mentionedUser('Exact app prompt'); box.replaceChildren();
+    });
+    const result = api.send({
+      mention,
+      beforeSend: async () => { authCalls++; return true; },
+      onClick: () => { clickHooks++; }
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await result).toBe(true);
+    expect(authCalls).toBe(1);
+    expect(clickHooks).toBe(1);
+    expect(sent).toBe(true);
+  });
+  it('does not fire onClick and removes a redrawn data-prompt-link-href chip from a remounted composer', async () => {
+    let clickHooks = 0;
+    let mentionsAdded: string[] = [];
+    const oldExec = document.execCommand;
+    document.execCommand = (command, ui, value) => {
+      const ok = oldExec(command, ui, value);
+      if (command === 'insertHTML') {
+        queueMicrotask(() => {
+          const replacement = document.createElement('div');
+          replacement.id = 'prompt-textarea';
+          replacement.setAttribute('contenteditable', 'true');
+          const p = document.createElement('p');
+          p.append('Exact app prompt ');
+          const chip = document.createElement('span');
+          chip.setAttribute('data-prompt-link-href', mention.path);
+          chip.setAttribute('contenteditable', 'false');
+          chip.textContent = mention.name;
+          p.append(chip);
+          replacement.append(p);
+          box.replaceWith(replacement);
+          box = replacement;
+        });
+      }
+      return ok;
+    };
+    const reasons: string[] = [];
+    const result = api.send({
+      mention,
+      acceptanceTimeoutMs: 500,
+      beforeSend: async () => true,
+      onClick: () => { clickHooks++; },
+      onMentionAdded: path => { mentionsAdded.push(path); },
+      explain: why => reasons.push(why)
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(await result).toBe(false);
+    expect(clickHooks).toBe(0);
+    expect(mentionsAdded).toEqual([mention.path]);
+    expect(reasons).toEqual(['send-not-ready']);
+    expect(box.querySelector('[data-prompt-link-href], [app-mention-path]')).toBeNull();
+    expect(box.textContent!.trim()).toBe('Exact app prompt');
+  });
 });
 
 describe('why a Send ended without acceptance (#820)', () => {
@@ -1041,6 +1336,62 @@ describe('why a Send ended without acceptance (#820)', () => {
 });
 
 describe('composer-owned controls and Send readiness', () => {
+  it('finds the locale-free Send control while ChatGPT is still generating', () => {
+    button.removeAttribute('data-testid');
+    button.removeAttribute('aria-label');
+    button.textContent = '送信';
+    button.className = 'size-token-button-composer bg-composer-primary';
+    button.innerHTML = '<svg><path d="M2 12h18"></path></svg>';
+    const stop = document.createElement('button');
+    stop.type = 'button';
+    stop.dataset.testid = 'stop-button';
+    stop.className = 'size-token-button-composer bg-composer-primary';
+    stop.innerHTML = '<svg><path d="M6 6h12v12H6z"></path></svg>';
+    document.querySelector('form')!.append(stop);
+
+    expect(api.generating()).toBe(true);
+    expect(api.sendButton()).toBe(button);
+  });
+
+  it('recovers a cold model picker when synthetic Enter is ignored', async () => {
+    document.body.innerHTML = '<form><div id="prompt-textarea" contenteditable="true"></div><div data-testid="composer-trailing-actions"><button type="button" aria-haspopup="menu">Denkaufwand</button><button data-testid="send-button">Senden</button></div></form>';
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+    const versions = [{ id: 'latest', displayTextForIntelligence: 'Aktuell', enabled: true }];
+    const choices = [
+      { bucket: 1, modelSlug: 'gpt-5-6-thinking', thinkingEffort: 'standard', availability: { status: 'available' }, category: { modelLane: 'thinking', shortLabel: '5.6 Sol' } },
+      { bucket: 2, modelSlug: 'gpt-5-6-thinking', thinkingEffort: 'extended', availability: { status: 'available' }, category: { modelLane: 'thinking', shortLabel: '5.6 Sol' } }
+    ];
+    const state = { bucketSelections: choices, currentBucket: 2, selectedVersionEntry: versions[0], currentSelection: choices[1] };
+    const props = { modelsData: { versions }, composerIntelligencePickerState: state, modelSwitcherDenialsBySlug: {} };
+    (trigger as any).__reactFiber$test = { memoizedProps: props, return: null };
+    dom.window.postMessage = (data: unknown) => queueMicrotask(() =>
+      dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
+        data, source: dom.window as unknown as Window, origin: dom.window.location.origin
+      })));
+    dom.window.eval(fiberSource);
+    const render = () => {
+      const panel = document.createElement('div');
+      panel.dataset.testid = 'composer-intelligence-picker-content';
+      (panel as any).__reactFiber$test = { memoizedProps: props, return: null };
+      panel.innerHTML = '<div role="menuitem" aria-expanded="false">Modell auswählen</div><div role="menuitem" aria-keyshortcuts="ArrowLeft ArrowRight" aria-label="Leistung"></div>';
+      panel.querySelector('[aria-keyshortcuts]')!.addEventListener('keydown', event => {
+        if ((event as KeyboardEvent).key !== 'ArrowLeft') return;
+        state.currentBucket = 1; state.currentSelection = choices[0]!;
+      });
+      document.body.append(panel);
+    };
+    trigger.addEventListener('keydown', event => { if (event.key === 'Enter') event.stopImmediatePropagation(); }, true);
+    trigger.addEventListener('click', render);
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape') document.querySelector('[data-testid="composer-intelligence-picker-content"]')?.remove();
+    });
+
+    const selected = api.selectModelSettings('gpt-5-6-thinking', 'medium');
+    await vi.runAllTimersAsync();
+    expect(await selected).toBe(true);
+    expect(state.currentBucket).toBe(1);
+  });
+
   it.each(['allowed', 'revoked', 'replaced', 'deadline'])('authorizes only a ready Send and rechecks after authorization (%s)', async state => {
     button.disabled = true;
     let release!: (allowed: boolean) => void;
@@ -1422,6 +1773,41 @@ describe('native image readiness', () => {
     expect(draft.withdraw()).toBe(false);
     expect(box.textContent).toBe('User-authored replacement');
     draft.dispose();
+  });
+  it('withdraws exact app text plus own mention chip across a remount when draft.mention recorded the chip, and preserves changed text', () => {
+    document.execCommand = command => { if (command === 'delete') api.composer()?.replaceChildren(); return true; };
+    const mentionPath = 'app://asdk_app_TESTCORE123';
+    let current = true;
+    const draft = api.captureComposerDraft('Exact app prompt', () => current);
+    draft.mention(mentionPath);
+    current = false;
+    const replacement = document.createElement('div');
+    replacement.id = 'prompt-textarea';
+    replacement.setAttribute('contenteditable', 'true');
+    const chip = document.createElement('span');
+    chip.setAttribute('data-prompt-link-href', mentionPath);
+    chip.textContent = 'Chat On Steroids Core';
+    replacement.append('Exact app prompt ', chip);
+    box.replaceWith(replacement);
+    box = replacement;
+    expect(draft.withdraw()).toBe(true);
+    expect(box.textContent).toBe('');
+    draft.dispose();
+
+    box.textContent = 'Exact app prompt';
+    current = true;
+    const edited = api.captureComposerDraft('Exact app prompt', () => current);
+    edited.mention(mentionPath);
+    current = false;
+    const userChanged = document.createElement('div');
+    userChanged.id = 'prompt-textarea';
+    userChanged.setAttribute('contenteditable', 'true');
+    userChanged.append('Exact app prompt + user note ', chip.cloneNode(true));
+    box.replaceWith(userChanged);
+    box = userChanged;
+    expect(edited.withdraw()).toBe(false);
+    expect(box.textContent).toContain('user note');
+    edited.dispose();
   });
   it.each(['Remove file:', 'Remove file 1:'])('waits for matching %s attachment and upload completion before Send', async (label) => {
     const input = upload();

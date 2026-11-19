@@ -14,4 +14,6 @@ Adapted from ECC v2.2.3 by Affaan Mustafa (MIT): https://github.com/affaan-m/ECC
 5. Inspect git diff and git status; do not reset or clean unrelated work.
 6. Summarize evidence as build / types / tests / security / diff, each with PASS, FAIL or NOT RUN plus the reason.
 
+For deployable software, report built, installed, loaded and behaviorally tested as separate states. A signed package, passing simulator or UI screenshot cannot establish all four. Record the exact artifact digest and target environment for device-specific changes.
+
 Only call work ready if the relevant gates passed. A command's launch or a summary from another agent is not a passing test result.

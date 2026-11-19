@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
+import { resolveSettingsTab } from '../src/renderer/settings-tabs.js';
 
 const html = readFileSync('src/renderer/index.html', 'utf8');
 const main = readFileSync('src/renderer/main.ts', 'utf8');
@@ -102,7 +103,7 @@ describe('standalone ECC library navigation', () => {
     // Isolate the production showTab function and sidebar listener by their
     // declarations. This exercises actual renderer navigation logic without
     // importing main.ts, which boots every Electron-backed feature at module load.
-    const functionSource = main.match(/^function showTab\(name: string\): void \{[\s\S]*?^\}/m)?.[0];
+    const functionSource = main.match(/^function showTab\([^)]*\): void \{[\s\S]*?^\}/m)?.[0];
     expect(functionSource, 'showTab() must be present').toBeTruthy();
     const listenerSource = main.match(/^\s*\$\(['"]sidebarECC['"]\)\.addEventListener\(['"]click['"],\s*\(\)\s*=>\s*showTab\(['"]ecc['"]\)\);/m)?.[0];
     expect(listenerSource, 'sidebarECC must route to showTab("ecc")').toBeTruthy();
@@ -121,11 +122,13 @@ describe('standalone ECC library navigation', () => {
       const factory = new Function(
         'document', '$', 'api', 'settingsSearch', 'openSkillsLibrary',
         'placePermissions', 'refreshUsage', 'openChatView', 'chatVisible', 'stickToNewest', 'FEEDS', 'stopTour',
+        'resolveSettingsTab', 'scheduled', 'paintRecordingStorageUsage',
         `${compiled}\nreturn showTab;`
       );
       const byId = (id: string): HTMLElement => document.getElementById(id)!;
       const showTab = factory(document, byId, { refreshUpdate: vi.fn() },
-        { reset }, openSkills, movePermissions, vi.fn(), vi.fn(), visible, vi.fn(), [], vi.fn());
+        { reset }, openSkills, movePermissions, vi.fn(), vi.fn(), visible, vi.fn(), [], vi.fn(),
+        resolveSettingsTab, { refresh: vi.fn() }, vi.fn());
 
       byId('sidebarECC').click();
       const ecc = document.querySelector<HTMLElement>('[data-panel="ecc"]')!;

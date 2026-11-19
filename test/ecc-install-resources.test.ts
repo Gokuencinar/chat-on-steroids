@@ -38,4 +38,27 @@ describe('public ECC import pack', () => {
     expect(fs.readFileSync(path.join(base, 'workflows/ecc-all/SKILL.md')))
       .toEqual(fs.readFileSync('docs/ecc-all/SKILL.md'));
   });
+
+  it('keeps all /ecc-all embedded workflows synchronized with their canonical text', () => {
+    const orchestrator = fs.readFileSync('docs/ecc-all/SKILL.md', 'utf8');
+    for (const skill of ECC_SKILLS) {
+      const marker = `## Workflow: /${skill.id}\n\n`;
+      const start = orchestrator.indexOf(marker);
+      expect(start, `${skill.id} missing from /ecc-all`).toBeGreaterThanOrEqual(0);
+      const bodyStart = start + marker.length;
+      const end = orchestrator.indexOf('\n---\n', bodyStart);
+      const embedded = orchestrator.slice(bodyStart, end < 0 ? undefined : end).trim();
+      const source = skill.markdown.replace(/^---\nname:[^\n]+\ndescription:[^\n]+\n---\n\n/, '').trim();
+      expect(embedded, `${skill.id} diverged between standalone Skill and /ecc-all`).toBe(source);
+    }
+  });
+
+  it('includes evidence, session-preservation, device and secret-safety guidance', () => {
+    const texts = new Map(ECC_SKILLS.map(item => [item.id, item.markdown]));
+    expect(texts.get('ecc-engineering-loop')).toContain('verified progress in later comments');
+    expect(texts.get('ecc-test-first')).toContain('physical jailbreak device');
+    expect(texts.get('ecc-verification')).toContain('built, installed, loaded and behaviorally tested');
+    expect(texts.get('ecc-security-review')).toContain('value-shaped secrets');
+    expect(texts.get('ecc-context-handoff')).toContain('Do not erase prior session history');
+  });
 });

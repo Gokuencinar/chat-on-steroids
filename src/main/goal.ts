@@ -414,16 +414,21 @@ function protocolFor(request: Pick<GoalRequest, 'mode' | 'shorter'>): string {
 /** Chats whose last helper message failed as reply_too_long; cleared by the next one that fits. */
 const tooLongReplies = new Set<string>();
 
+export interface GoalChange {
+  conversationId?: string;
+  streaming?: boolean;
+}
+
 const drafts = new Map<string, GoalDraft>();
-const goalListeners = new Set<() => void>();
-export function onGoalChange(listener: () => void): () => void {
+const goalListeners = new Set<(change?: GoalChange) => void>();
+export function onGoalChange(listener: (change?: GoalChange) => void): () => void {
   goalListeners.add(listener); return () => goalListeners.delete(listener);
 }
 export function nativeGoalFailure(error: string, backend: GoalBackend, retryAfterMs?: number): TaskRequestError {
   return new TaskRequestError(error, backend === 'api' && retryableGoalFailure(error) &&
     /^(?:rate_limited|http_(?:408|425|5\d\d)|request_failed|timeout_or_cancelled)(?:$|:)/.test(error), retryAfterMs);
 }
-function notifyGoalChange(): void { for (const listener of goalListeners) listener(); }
+function notifyGoalChange(change?: GoalChange): void { for (const listener of goalListeners) listener(change); }
 
 /**
  * The stable ChatGPT reply that still needs one terminal Goal decision.
@@ -458,6 +463,14 @@ interface GoalReplyObligation {
 }
 
 const goalReplies = new Map<string, GoalReplyObligation>();
+let goalReplyWrites: Promise<void> = Promise.resolve();
+
+/** Each durable reply decision sees the last accepted one, including after a rejected write. */
+function serializeGoalReplyWrite<T>(work: () => Promise<T>): Promise<T> {
+  const result = goalReplyWrites.then(work);
+  goalReplyWrites = result.then(() => undefined, () => undefined);
+  return result;
+}
 
 /**
  * How long one reply may wait for its Goal decision, and how many chats may be waiting.
@@ -476,17 +489,17 @@ const GOAL_REPLY_TTL_MS = 12 * 60 * 60_000;
 const MAX_GOAL_REPLIES = 200;
 
 /** Retires expired pickups and caps the stable-final ledger to its newest conversations. */
-function boundGoalReplies(now: number): void {
-  for (const reply of goalReplies.values()) {
+function boundGoalReplies(now: number, replies = goalReplies): void {
+  for (const reply of replies.values()) {
     // Expiry revokes automatic pickup authority; it does not erase the exact final assistant
     // identity. A later deliberate On may re-arm that tombstone, while leaving it handled here
     // prevents a stale page or watchdog from collecting it on its own.
     if (reply.state === 'pending' && now - reply.acceptedAt >= GOAL_REPLY_TTL_MS) reply.state = 'handled';
   }
-  if (goalReplies.size <= MAX_GOAL_REPLIES) return;
-  const oldestFirst = [...goalReplies.values()].sort((a, b) => a.acceptedAt - b.acceptedAt);
-  for (const reply of oldestFirst.slice(0, goalReplies.size - MAX_GOAL_REPLIES)) {
-    goalReplies.delete(reply.conversationId);
+  if (replies.size <= MAX_GOAL_REPLIES) return;
+  const oldestFirst = [...replies.values()].sort((a, b) => a.acceptedAt - b.acceptedAt);
+  for (const reply of oldestFirst.slice(0, replies.size - MAX_GOAL_REPLIES)) {
+    replies.delete(reply.conversationId);
   }
 }
 export const GOAL_REPLIES_STATE = 'goal-replies';
@@ -504,6 +517,48 @@ export function snapshotGoalReplies(): GoalRepliesSnapshot {
     savedAt: Date.now(),
     replies: [...goalReplies.values()].map((reply) => ({ ...reply }))
   };
+}
+
+/** Stage a complete revision without exposing an uncommitted reply or mutating old rows. */
+function stagedGoalReplies(conversationId: string, next: GoalReplyObligation): GoalRepliesSnapshot {
+  const replies = new Map([...goalReplies].map(([id, row]) => [id, { ...row }]));
+  replies.set(conversationId, next);
+  boundGoalReplies(Date.now(), replies);
+  return { version: 1, savedAt: Date.now(), replies: [...replies.values()] };
+}
+
+async function commitGoalReply(conversationId: string, original: GoalReplyObligation | undefined,
+  next: GoalReplyObligation): Promise<boolean> {
+  const previousFields = original ? { ...original } : undefined;
+  try {
+    await writeDurableNow(GOAL_REPLIES_STATE, stagedGoalReplies(conversationId, next));
+  } catch (error) {
+    // The durable writer retains a failed generation for retry. Replace it with accepted state.
+    persistGoalRepliesSoon();
+    throw error;
+  }
+  // A synchronous clear/restore may supersede a pending write while the rename waits.
+  if (goalReplies.get(conversationId) !== original ||
+      (original && JSON.stringify(original) !== JSON.stringify(previousFields))) {
+    // The staged rename just reached disk, but a synchronous clear/restore superseded
+    // it. Repair before returning: a debounced retry leaves a crash window in which
+    // the superseded reply could be restored as fresh Goal authority.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const accepted = snapshotGoalReplies();
+      try {
+        await writeDurableNow(GOAL_REPLIES_STATE, accepted);
+      } catch (error) {
+        persistGoalRepliesSoon();
+        throw error;
+      }
+      if (JSON.stringify(snapshotGoalReplies().replies) === JSON.stringify(accepted.replies)) return false;
+    }
+    persistGoalRepliesSoon();
+    throw new Error('goal_reply_changed_during_repair');
+  }
+  goalReplies.set(conversationId, next);
+  boundGoalReplies(Date.now());
+  return true;
 }
 
 export function restoreGoalReplies(snapshot: GoalRepliesSnapshot | null): void {
@@ -630,51 +685,40 @@ export function pendingGoalReplies(
 export async function recordGoalPickupAttemptNow(conversationId: string, replyId: string, at: number, nextAt?: number, expected?: number): Promise<{
   attempts: number; nextAt?: number; stoppedAt?: number
 } | null> {
-  const reply = goalReplies.get(conversationId);
-  // Past the quick burst the reply shows as stopped, and slow retries go on until the hard bound.
-  if (!reply || reply.state !== 'pending' || reply.replyId !== replyId ||
-      (reply.pickupAttempts ?? 0) >= BROWSER_PICKUP_ATTEMPT_LIMIT ||
-      (expected !== undefined && (reply.pickupAttempts ?? 0) > expected)) return null;
-  const previous = { ...reply };
-  reply.pickupAttempts = (reply.pickupAttempts ?? 0) + 1;
-  if (reply.pickupAttempts >= BROWSER_PICKUP_MAX_ATTEMPTS) reply.pickupStoppedAt ??= at;
-  if (nextAt !== undefined) reply.pickupNextAt = nextAt;
-  else delete reply.pickupNextAt;
-  try {
-    await writeDurableNow(GOAL_REPLIES_STATE, snapshotGoalReplies());
-  } catch (error) {
-    if (goalReplies.get(conversationId) === reply) goalReplies.set(conversationId, previous);
-    persistGoalRepliesSoon();
-    throw error;
-  }
-  return { attempts: reply.pickupAttempts, ...(reply.pickupNextAt ? { nextAt: reply.pickupNextAt } : {}),
-    ...(reply.pickupStoppedAt ? { stoppedAt: reply.pickupStoppedAt } : {}) };
+  return serializeGoalReplyWrite(async () => {
+    const reply = goalReplies.get(conversationId);
+    // Past the quick burst the reply shows as stopped, and slow retries go on until the hard bound.
+    if (!reply || reply.state !== 'pending' || reply.replyId !== replyId ||
+        (reply.pickupAttempts ?? 0) >= BROWSER_PICKUP_ATTEMPT_LIMIT ||
+        (expected !== undefined && (reply.pickupAttempts ?? 0) > expected)) return null;
+    const next = { ...reply, pickupAttempts: (reply.pickupAttempts ?? 0) + 1 };
+    if (next.pickupAttempts >= BROWSER_PICKUP_MAX_ATTEMPTS) next.pickupStoppedAt ??= at;
+    if (nextAt !== undefined) next.pickupNextAt = nextAt;
+    else delete next.pickupNextAt;
+    if (!await commitGoalReply(conversationId, reply, next)) return null;
+    return { attempts: next.pickupAttempts, ...(next.pickupNextAt ? { nextAt: next.pickupNextAt } : {}),
+      ...(next.pickupStoppedAt ? { stoppedAt: next.pickupStoppedAt } : {}) };
+  });
 }
 
 /** Mirrors a shared source-turn pickup budget onto its Goal owner, including while Goal is Off. */
 export async function syncGoalPickupRecoveryNow(conversationId: string, replyId: string, state: {
   attempts: number; nextAt?: number; stoppedAt?: number
 }): Promise<boolean> {
-  const reply = goalReplies.get(conversationId);
-  if (!reply || reply.replyId !== replyId || !Number.isSafeInteger(state.attempts) || state.attempts < 0) return false;
-  const attempts = Math.min(BROWSER_PICKUP_ATTEMPT_LIMIT, Math.max(reply.pickupAttempts ?? 0, state.attempts));
-  const stoppedAt = reply.pickupStoppedAt ?? state.stoppedAt ?? (attempts >= BROWSER_PICKUP_MAX_ATTEMPTS ? Date.now() : undefined);
-  // The next retry, slow ones after the stop included, belongs to the newest reload.
-  const nextAt = state.attempts >= (reply.pickupAttempts ?? 0) ? state.nextAt ?? reply.pickupNextAt : reply.pickupNextAt;
-  if (reply.pickupAttempts === attempts && reply.pickupStoppedAt === stoppedAt && reply.pickupNextAt === nextAt) return true;
-  const previous = { ...reply };
-  reply.pickupAttempts = attempts;
-  if (stoppedAt) reply.pickupStoppedAt = stoppedAt;
-  if (nextAt !== undefined) reply.pickupNextAt = nextAt;
-  else delete reply.pickupNextAt;
-  try {
-    await writeDurableNow(GOAL_REPLIES_STATE, snapshotGoalReplies());
-  } catch (error) {
-    if (goalReplies.get(conversationId) === reply) goalReplies.set(conversationId, previous);
-    persistGoalRepliesSoon();
-    throw error;
-  }
-  return true;
+  return serializeGoalReplyWrite(async () => {
+    const reply = goalReplies.get(conversationId);
+    if (!reply || reply.replyId !== replyId || !Number.isSafeInteger(state.attempts) || state.attempts < 0) return false;
+    const attempts = Math.min(BROWSER_PICKUP_ATTEMPT_LIMIT, Math.max(reply.pickupAttempts ?? 0, state.attempts));
+    const stoppedAt = reply.pickupStoppedAt ?? state.stoppedAt ?? (attempts >= BROWSER_PICKUP_MAX_ATTEMPTS ? Date.now() : undefined);
+    // The next retry, slow ones after the stop included, belongs to the newest reload.
+    const nextAt = state.attempts >= (reply.pickupAttempts ?? 0) ? state.nextAt ?? reply.pickupNextAt : reply.pickupNextAt;
+    if (reply.pickupAttempts === attempts && reply.pickupStoppedAt === stoppedAt && reply.pickupNextAt === nextAt) return true;
+    const next = { ...reply, pickupAttempts: attempts };
+    if (stoppedAt) next.pickupStoppedAt = stoppedAt;
+    if (nextAt !== undefined) next.pickupNextAt = nextAt;
+    else delete next.pickupNextAt;
+    return commitGoalReply(conversationId, reply, next);
+  });
 }
 
 /** Freezes Goal eligibility at the durable recorder boundary. */
@@ -695,68 +739,58 @@ export async function acceptGoalReplyNow(input: {
   if (!input.handledOnly && await astraFinishOnly(input.sessionId, input.conversationId)) return;
   if (input.silenceSourceTurnId &&
       !await turnHasMcpCall(input.sessionId, input.conversationId, input.silenceSourceTurnId)) return;
-  const current = goalReplies.get(input.conversationId);
-  if (current?.replyId === input.replyId || (current && current.eventSeq > input.eventSeq)) return;
-  const provisionalUpgrade = Boolean(
-    current &&
-      current.eventSeq === 0 &&
-      current.turnId === input.turnId &&
-      current.replyId === `turn:${input.turnId}`.slice(0, 200)
-  );
-  const before = current ? { ...current } : null;
-  const bounded = snapshotGoalReplies().replies;
-  const active =
-    !input.handledOnly && !input.blocked &&
-    getConfig().sessions.record &&
-    goalArmedFor(input.conversationId) &&
-    await goalKeyPresent(goalSwitchFor(input.conversationId).mode) &&
-    (goalSwitchFor(input.conversationId).mode !== 'loop' ||
-      await automaticLoopHasMcpWork(input.sessionId, input.conversationId, input.silenceSourceTurnId ?? input.turnId));
-  if (input.current && !input.current()) return;
-  goalReplies.set(input.conversationId, {
-    conversationId: input.conversationId,
-    sessionId: input.sessionId,
-    replyId: input.replyId.slice(0, 200),
-    turnId: input.turnId.slice(0, 200),
-    ...(input.silenceSourceTurnId ? { silenceSourceTurnId: input.silenceSourceTurnId.slice(0, 200) } : {}),
-    ...(input.silencePro ? { silencePro: true } : {}),
-    ...(input.listenUntil ? { listenUntil: input.listenUntil } : {}),
-    ...(provisionalUpgrade && current?.pickupAttempts !== undefined ? { pickupAttempts: current.pickupAttempts } : {}),
-    ...(provisionalUpgrade && current?.pickupNextAt ? { pickupNextAt: current.pickupNextAt } : {}),
-    ...(provisionalUpgrade && current?.pickupStoppedAt ? { pickupStoppedAt: current.pickupStoppedAt } : {}),
-    eventSeq: input.eventSeq,
-    // `/goal/draft` may have had to persist the local turn before Fiber exposed ChatGPT's
-    // stable assistant id. The later id strengthens that same row; it must not re-evaluate
-    // policy or reopen a decision the page already acknowledged in the meantime.
-    acceptedAt: provisionalUpgrade ? current!.acceptedAt : Date.now(),
-    state: provisionalUpgrade ? current!.state : active ? 'pending' : 'handled'
+  return serializeGoalReplyWrite(async () => {
+    const current = goalReplies.get(input.conversationId);
+    if (current?.replyId === input.replyId || (current && current.eventSeq > input.eventSeq)) return;
+    const currentFields = current ? { ...current } : undefined;
+    const provisionalUpgrade = Boolean(
+      current &&
+        current.eventSeq === 0 &&
+        current.turnId === input.turnId &&
+        current.replyId === `turn:${input.turnId}`.slice(0, 200)
+    );
+    const active =
+      !input.handledOnly && !input.blocked &&
+      getConfig().sessions.record &&
+      goalArmedFor(input.conversationId) &&
+      await goalKeyPresent(goalSwitchFor(input.conversationId).mode) &&
+      (goalSwitchFor(input.conversationId).mode !== 'loop' ||
+        await automaticLoopHasMcpWork(input.sessionId, input.conversationId, input.silenceSourceTurnId ?? input.turnId));
+    if ((input.current && !input.current()) || goalReplies.get(input.conversationId) !== current ||
+        (current && JSON.stringify(current) !== JSON.stringify(currentFields))) return;
+    const next: GoalReplyObligation = {
+      conversationId: input.conversationId,
+      sessionId: input.sessionId,
+      replyId: input.replyId.slice(0, 200),
+      turnId: input.turnId.slice(0, 200),
+      ...(input.silenceSourceTurnId ? { silenceSourceTurnId: input.silenceSourceTurnId.slice(0, 200) } : {}),
+      ...(input.silencePro ? { silencePro: true } : {}),
+      ...(input.listenUntil ? { listenUntil: input.listenUntil } : {}),
+      ...(provisionalUpgrade && current?.pickupAttempts !== undefined ? { pickupAttempts: current.pickupAttempts } : {}),
+      ...(provisionalUpgrade && current?.pickupNextAt ? { pickupNextAt: current.pickupNextAt } : {}),
+      ...(provisionalUpgrade && current?.pickupStoppedAt ? { pickupStoppedAt: current.pickupStoppedAt } : {}),
+      eventSeq: input.eventSeq,
+      // `/goal/draft` may have had to persist the local turn before Fiber exposed ChatGPT's
+      // stable assistant id. The later id strengthens that same row; it must not re-evaluate
+      // policy or reopen a decision the page already acknowledged in the meantime.
+      acceptedAt: provisionalUpgrade ? current!.acceptedAt : Date.now(),
+      state: provisionalUpgrade ? current!.state : active ? 'pending' : 'handled'
+    };
+    if (!await commitGoalReply(input.conversationId, current, next)) return;
+    // A Goal step that owes its reply is reviewed if the person asked for that (#1832); never awaited.
+    if (goalReplies.get(input.conversationId)?.replyId === input.replyId.slice(0, 200) && goalReplies.get(input.conversationId)?.state === 'pending') {
+      void (async () => {
+        // The review scopes the step's edits by its exact turn; a reply alias is resolved, never guessed.
+        const turnId = await goalReplySourceTurn(input.sessionId, input.turnId);
+        if (!turnId) {
+          logInfo(`goal review: step ${input.turnId} in ${input.conversationId} is not tied to a turn yet; not reviewed`);
+          return;
+        }
+        const { startStepReview } = await import('./goal-reviewer.js');
+        await startStepReview({ conversationId: input.conversationId, sessionId: input.sessionId, turnId });
+      })().catch(() => undefined);
+    }
   });
-  try {
-    await writeDurableNow(GOAL_REPLIES_STATE, snapshotGoalReplies());
-  } catch (error) {
-    // The rejected write is one whole revision, so the rollback is too: the row this accept
-    // added and the expired rows it pruned go back together, leaving the ledger exactly as the
-    // decision found it.
-    goalReplies.clear();
-    for (const reply of bounded) goalReplies.set(reply.conversationId, reply);
-    if (before) goalReplies.set(input.conversationId, before);
-    else goalReplies.delete(input.conversationId);
-    persistGoalRepliesSoon();
-    throw error;
-  }
-  // A Goal step that owes its reply is reviewed if the person asked for that (#1832); never awaited.
-  if (goalReplies.get(input.conversationId)?.replyId === input.replyId.slice(0, 200) && goalReplies.get(input.conversationId)?.state === 'pending') {
-    void (async () => {
-      // The review scopes the step's edits by its exact turn; a reply alias is resolved, never guessed.
-      const turnId = await goalReplySourceTurn(input.sessionId, input.turnId);
-      if (!turnId) {
-        logInfo(`goal review: step ${input.turnId} in ${input.conversationId} is not tied to a turn yet; not reviewed`);
-        return;
-      }
-      const { startStepReview } = await import('./goal-reviewer.js');
-      await startStepReview({ conversationId: input.conversationId, sessionId: input.sessionId, turnId });
-    })().catch(() => undefined);
-  }
 }
 
 function handleGoalReply(conversationId: string, turnId?: string): void {
@@ -1257,7 +1291,7 @@ export async function setGoalSwitchNow(
           if (changed || armedBefore !== goalArmedFor(targetConversationId)) {
             logInfo(`goal: ${targetConversationId} switched to ${next.enabled ? next.mode : 'Normal'}${from ? ` by ${from}` : ''}`);
           }
-          notifyGoalChange();
+          notifyGoalChange({ conversationId: targetConversationId });
           // Goal stopped here, or turned to Loop: a step review in progress is cancelled (#1832).
           if (!next.enabled || next.mode !== 'goal') void import('./goal-reviewer.js')
             .then(({ cancelStepReview }) => cancelStepReview(targetConversationId)).catch(() => undefined);
@@ -1565,26 +1599,25 @@ export async function setGoalReplyActiveNow(conversationId: string, active: bool
     drafts.delete(conversationId);
   }
   if (!before) return Boolean(draft);
-
-  const previous = { ...before };
-  before.state = active ? 'pending' : 'handled';
-  // Re-arming the same stable reply cannot refund its shared source-turn recovery budget.
-  if (active) before.acceptedAt = Math.max(Date.now(), previous.acceptedAt + 1);
-  if (active) before.explicitActivation = true;
-  const acceptedAt = before.acceptedAt;
-  try {
-    await writeDurableNow(GOAL_REPLIES_STATE, snapshotGoalReplies());
-  } catch (error) {
-    if (goalReplies.get(conversationId) === before && before.acceptedAt === acceptedAt) goalReplies.set(conversationId, previous);
-    persistGoalRepliesSoon();
-    throw error;
-  }
-  if (active && !stillCurrent() && goalReplies.get(conversationId) === before && before.acceptedAt === acceptedAt) {
-    before.state = 'handled';
-    await writeDurableNow(GOAL_REPLIES_STATE, snapshotGoalReplies());
-    return false;
-  }
-  return true;
+  return serializeGoalReplyWrite(async () => {
+    if (goalReplies.get(conversationId) !== before || (active && !stillCurrent())) return false;
+    const next = { ...before, state: active ? 'pending' as const : 'handled' as const };
+    // Re-arming the same stable reply cannot refund its shared source-turn recovery budget.
+    if (active) {
+      next.acceptedAt = Math.max(Date.now(), before.acceptedAt + 1);
+      next.explicitActivation = true;
+    }
+    if (!await commitGoalReply(conversationId, before, next)) return false;
+    // A page may have moved on while this rename was pending. Keep the stable tombstone,
+    // but never return authority for an activation the initiating page no longer owns.
+    if (active && (!current(silenceSource) || goalReplies.get(conversationId) !== next)) {
+      if (goalReplies.get(conversationId) === next) {
+        await commitGoalReply(conversationId, next, { ...next, state: 'handled' });
+      }
+      return false;
+    }
+    return true;
+  });
 }
 
 /** A fabricated silence reply is not a final answer that a later On may re-arm. */
@@ -1593,16 +1626,27 @@ export async function withdrawSilenceGoalReplyNow(conversationId: string, replyI
   if (!reply || reply.replyId !== replyId ||
       !(reply.replyId.startsWith('silence:') || reply.turnId.startsWith('g-silence-'))) return;
   await setGoalReplyActiveNow(conversationId, false);
-  if (goalReplies.get(conversationId) !== reply) return;
-  goalReplies.delete(conversationId);
-  try {
-    await writeDurableNow(GOAL_REPLIES_STATE, snapshotGoalReplies());
-  } catch (error) {
-    // This is revocation of fabricated authority, not a retryable final obligation.
-    // Keep it absent in memory; a restart also rejects legacy rows without source proof.
-    persistGoalRepliesSoon();
-    throw error;
-  }
+  // Deactivation now publishes a new immutable row after its durable commit.
+  // Match the stable fabricated identity; never remove a newer source reply.
+  const retired = goalReplies.get(conversationId);
+  if (!retired || retired.replyId !== reply.replyId || retired.turnId !== reply.turnId ||
+      retired.acceptedAt !== reply.acceptedAt) return;
+  return serializeGoalReplyWrite(async () => {
+    if (goalReplies.get(conversationId) !== retired || retired.state !== 'handled') return;
+    const snapshot = snapshotGoalReplies();
+    snapshot.replies = snapshot.replies.filter(row => row.conversationId !== conversationId);
+    try {
+      await writeDurableNow(GOAL_REPLIES_STATE, snapshot);
+    } catch (error) {
+      // This is fabricated authority, not a retryable final. Keep the revocation even
+      // when its deletion fails, and retry the current accepted snapshot in the background.
+      if (goalReplies.get(conversationId) === retired) goalReplies.delete(conversationId);
+      persistGoalRepliesSoon();
+      throw error;
+    }
+    if (goalReplies.get(conversationId) === retired) goalReplies.delete(conversationId);
+    else persistGoalRepliesSoon();
+  });
 }
 
 /** Native busy or a confirmed failure defers this exact ticket, never a new one. */
@@ -1619,26 +1663,29 @@ export async function deferSilenceGoalReplyNow(conversationId: string, turnId: s
     draft.acknowledged = true;
     draft.abort?.abort();
     drafts.delete(conversationId);
-    notifyGoalChange();
+    notifyGoalChange({ conversationId });
   }
-  if (listenUntil === undefined && (reply.listenUntil ?? 0) > Date.now()) return true;
-  const deadline = listenUntil ?? Date.now() + 5 * 60_000;
-  if ((reply.listenUntil ?? 0) >= deadline) return true;
-  reply.listenUntil = deadline;
-  notifyGoalChange();
-  try { await writeDurableNow(GOAL_REPLIES_STATE, snapshotGoalReplies()); }
-  catch (error) { persistGoalRepliesSoon(); throw error; }
-  return goalReplies.get(conversationId) === reply;
+  return serializeGoalReplyWrite(async () => {
+    if (goalReplies.get(conversationId) !== reply || reply.state !== 'pending') return false;
+    if (listenUntil === undefined && (reply.listenUntil ?? 0) > Date.now()) return true;
+    const deadline = listenUntil ?? Date.now() + 5 * 60_000;
+    if ((reply.listenUntil ?? 0) >= deadline) return true;
+    if (!await commitGoalReply(conversationId, reply, { ...reply, listenUntil: deadline })) return false;
+    notifyGoalChange({ conversationId });
+    return true;
+  });
 }
 
 /** The existing reply ledger owns the one busy wait and the irreversible Stop claim. */
 export async function claimGoalRecoveryStopNow(conversationId: string, replyId: string, acceptedAt: number): Promise<boolean> {
-  const reply = goalReplies.get(conversationId);
-  if (!reply || reply.replyId !== replyId || reply.acceptedAt !== acceptedAt || reply.state !== 'pending' || !goalArmedFor(conversationId) ||
-      !reply.listenUntil || reply.listenUntil > Date.now() || reply.recoveryStopClaimed) return false;
-  reply.recoveryStopClaimed = true;
-  await writeDurableNow(GOAL_REPLIES_STATE, snapshotGoalReplies());
-  return goalReplies.get(conversationId) === reply && reply.state === 'pending' && goalArmedFor(conversationId);
+  return serializeGoalReplyWrite(async () => {
+    const reply = goalReplies.get(conversationId);
+    if (!reply || reply.replyId !== replyId || reply.acceptedAt !== acceptedAt || reply.state !== 'pending' || !goalArmedFor(conversationId) ||
+        !reply.listenUntil || reply.listenUntil > Date.now() || reply.recoveryStopClaimed) return false;
+    const next = { ...reply, recoveryStopClaimed: true as const };
+    if (!await commitGoalReply(conversationId, reply, next)) return false;
+    return goalReplies.get(conversationId) === next && next.state === 'pending' && goalArmedFor(conversationId);
+  });
 }
 
 export function resetGoalStateForTests(): void {
@@ -1653,6 +1700,7 @@ export function resetGoalStateForTests(): void {
   pendingGoalSwitches.clear();
   drafts.clear();
   goalReplies.clear();
+  goalReplyWrites = Promise.resolve();
   goalObjectives.clear();
   goalSwitches.clear();
   goalSwitchWrites = Promise.resolve();
@@ -1739,7 +1787,7 @@ export function startGoalDraft(input: StartGoalDraftInput): GoalDraftView {
   };
   drafts.set(input.conversationId, draft);
   forgetGoalOutcome(input.conversationId);
-  notifyGoalChange();
+  notifyGoalChange({ conversationId: input.conversationId });
   if (!input.deferStart) beginGoalDraft(input.conversationId, draft.token);
   return view(draft);
 }
@@ -1798,7 +1846,7 @@ function settle(draft: GoalDraft, stage: GoalStage, error: string | null = null)
   // acknowledgement would. A page closed meanwhile never acknowledges, the draft dies with the
   // process, and the turn stayed owed for the ledger's twelve hours ("Answer settling").
   if (stage === 'no-reply') handleGoalReply(draft.conversationId, draft.turnId);
-  notifyGoalChange();
+  notifyGoalChange({ conversationId: draft.conversationId });
   // A failed helper has not answered the source. Keep its debt; the failed draft
   // retains the transport's retry/ambiguity fence until a deliberate retry or change.
 }
@@ -2222,7 +2270,10 @@ async function run(draft: GoalDraft): Promise<void> {
       signal: abort.signal,
       publish: (text) => {
         draft.stage = 'answering';
-        if (drafts.get(draft.conversationId) === draft) { draft.text = text; notifyGoalChange(); }
+        if (drafts.get(draft.conversationId) === draft) {
+          draft.text = text;
+          notifyGoalChange({ conversationId: draft.conversationId, streaming: true });
+        }
       }
     });
     if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;

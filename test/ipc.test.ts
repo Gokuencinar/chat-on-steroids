@@ -781,6 +781,65 @@ it('publishes the exact transcript owners of one recorder burst and an explicit 
   expect(send).toHaveBeenCalledWith('session:changed', { allTranscripts: true });
 });
 
+it('validates session-scoped storage inspection and old-chats / per-chat cleanup modes', async () => {
+  const store = await import('../src/main/session/store.js');
+  const first = await createSession({ title: 'Per-chat cleanup target' });
+  const textAsset = await store.writeAsset(first.id, Buffer.from('x'.repeat(2048)), 'text/plain');
+  await store.appendEvent(first.id, {
+    time: Date.now(), source: 'mcp', kind: 'tool_call', call: {
+      callId: '00000000-0000-4000-8000-000000000219', tool: 'exec_command', requestId: 'req-ipc-storage',
+      conversationId: first.conversationId!, attribution: 'request_id', attributionMethod: 'request_id',
+      args: { text: '{}', chars: 2, truncated: false },
+      result: { text: `x\n…[2047 more characters stored in full as ${textAsset.id}]`, truncated: true, chars: 2048, assetId: textAsset.id },
+      outcome: 'ok', durationMs: 1, summary: { kind: 'run', title: 'Ran npm test', tone: 'neutral' }
+    }
+  });
+  const send = vi.fn();
+  currentWindow = { setBackgroundColor: vi.fn(), setTitleBarOverlay: vi.fn(), isDestroyed: () => false, webContents: { send } };
+
+  const scoped = await handlers.get('sessions:imageStorage')!(null, { id: first.id }) as { ok: boolean; data?: { session?: { sessionId: string; textBytes: number; imageBytes: number } } };
+  expect(scoped.ok).toBe(true);
+  expect(scoped.data?.session).toMatchObject({ sessionId: first.id, textBytes: 2048, imageBytes: 0 });
+
+  expect(await handlers.get('sessions:imageStorage')!(null, { id: '../bad' })).toMatchObject({ ok: false });
+  expect(await handlers.get('sessions:clearImageStorage')!(null, { mode: 'session-texts' })).toMatchObject({ ok: false });
+  expect(await handlers.get('sessions:clearImageStorage')!(null, { mode: 'session-texts', id: '../bad' })).toMatchObject({ ok: false });
+  expect(await handlers.get('sessions:clearImageStorage')!(null, { mode: 'old-chats-gib', id: '../bad' })).toMatchObject({ ok: false });
+  expect(await handlers.get('sessions:clearImageStorage')!(null, { mode: 'old-chats-gib' })).toMatchObject({ ok: true });
+  send.mockClear();
+
+  const cleared = await handlers.get('sessions:clearImageStorage')!(null, { mode: 'session-texts', id: first.id });
+  expect(cleared).toMatchObject({ ok: true, data: { freedBytes: 2048 } });
+  expect(send).toHaveBeenCalledWith('session:changed', { sessionIds: [first.id] });
+
+  // When another chat's assets directory denies metadata after deletion, IPC still returns the completed cleanup and emits session:changed.
+  send.mockClear();
+  const broken = await createSession({ title: 'Broken peer dir' });
+  const textAsset2 = await store.writeAsset(first.id, Buffer.from('y'.repeat(1024)), 'text/plain');
+  await store.writeAsset(broken.id, Buffer.from('z'.repeat(512)), 'text/plain');
+  await store.appendEvent(first.id, {
+    time: Date.now(), source: 'mcp', kind: 'tool_call', call: {
+      callId: '00000000-0000-4000-8000-000000000220', tool: 'exec_command', requestId: 'req-ipc-storage-2',
+      conversationId: first.conversationId!, attribution: 'request_id', attributionMethod: 'request_id',
+      args: { text: '{}', chars: 2, truncated: false },
+      result: { text: `y\n…[1023 more characters stored in full as ${textAsset2.id}]`, truncated: true, chars: 1024, assetId: textAsset2.id },
+      outcome: 'ok', durationMs: 1, summary: { kind: 'run', title: 'Ran npm test', tone: 'neutral' }
+    }
+  });
+  const realOpendir = fs.opendir.bind(fs);
+  const opendirSpy = vi.spyOn(fs, 'opendir').mockImplementation(async (target, ...rest) => {
+    if (String(target).includes(broken.id)) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    return (realOpendir as (...args: unknown[]) => Promise<Awaited<ReturnType<typeof fs.opendir>>>)(target, ...rest);
+  });
+  try {
+    const clearedDegraded = await handlers.get('sessions:clearImageStorage')!(null, { mode: 'session-texts', id: first.id });
+    expect(clearedDegraded).toMatchObject({ ok: true, data: { freedBytes: 1024, removedFiles: 1, usedBytes: null } });
+    expect(send).toHaveBeenCalledWith('session:changed', { sessionIds: [first.id] });
+  } finally {
+    opendirSpy.mockRestore();
+  }
+});
+
 it('publishes the owning session when delivered input history is revised in place', async () => {
   const input = await import('../src/main/session/input.js');
   const store = await import('../src/main/session/store.js');
@@ -956,6 +1015,35 @@ it('adds picker-selected projects, reuses containing approval, and leaves cancel
   expect(await handlers.get('sessions:toolEditReview')!(null, {
     sessionId: first.data.id, callId: 'not-a-uuid', changeIndex: 0
   })).toMatchObject({ ok: false });
+});
+
+it('reads the chat edits channel and checks project ownership for a recorded diff', async () => {
+  const { addProject } = await import('../src/main/projects.js');
+  const { bindSessionProject, writeAsset } = await import('../src/main/session/store.js');
+  const approved = await fs.realpath(dir);
+  const folder = path.join(approved, 'review-chat-edits');
+  await fs.mkdir(folder);
+  await saveConfig({ ...defaultConfig(), roots: [{ name: 'demo', path: approved }] });
+  const project = await addProject(folder);
+  const session = await createSession({ title: 'Review fixture', conversationId: 'review-fixture-chat' });
+  await bindSessionProject(session.id, project.id);
+  const asset = await writeAsset(session.id, Buffer.from(JSON.stringify({ before: 'old', after: 'recorded' })), 'text/plain');
+  const callId = 'f7c5c5ad-0c0e-4b27-8b85-bd26d9529447';
+  const stored = { text: '{}', chars: 2, truncated: false };
+  await appendEvent(session.id, { kind: 'tool_call', time: 1, source: 'mcp', call: {
+    callId, tool: 'apply_patch', attribution: 'request_id', attributionMethod: 'request_id', outcome: 'ok',
+    requestId: 'sample-request', conversationId: 'review-fixture-chat', durationMs: 1, args: stored, result: stored,
+    summary: { kind: 'edit', title: 'Edited', tone: 'good' },
+    changes: [{ path: '/demo/review-chat-edits/file.txt', added: 1, removed: 1, approximate: false, reviewAssetId: asset.id }]
+  } });
+  const request = { sessionId: session.id, callId, changeIndex: 0 };
+  const review = (projectId?: string) => handlers.get('sessions:toolEditReview')!(null, { ...request, ...(projectId ? { projectId } : {}) });
+  expect(await review(project.id)).toMatchObject({ ok: true, data: { path: 'file.txt', currentText: 'recorded' } });
+  expect(await review('b8618038-bfcf-4354-a900-bea468d000b8')).toEqual({ ok: true, data: null });
+  expect(await review()).toMatchObject({ ok: true, data: { path: '/demo/review-chat-edits/file.txt' } });
+  expect(await handlers.get('sessions:chatEdits')!(null, { id: session.id, projectId: project.id })).toMatchObject({
+    ok: true, data: { rows: [{ path: 'file.txt', state: 'missing', callId }] }
+  });
 });
 
 it('adds a folder whose ChatGPT Project the person picks next, and links or creates it (#1756)', async () => {
@@ -1301,6 +1389,86 @@ describe('turning multi-agent mode off', () => {
 });
 
 describe('bounded IPC identities and OS launch results', () => {
+  it('keeps GitHub credentials inward-only over IPC and stores/removes them through OS safeStorage', async () => {
+    const { getSecret, setSecret } = await import('../src/main/secrets.js');
+    const token = 'github_pat_' + 'x'.repeat(70);
+    const originalFetch = globalThis.fetch;
+    const request = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe('https://api.github.com/rate_limit');
+      expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+      return new Response(JSON.stringify({ resources: { core: { limit: 5000, remaining: 4999 } } }),
+        { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', request);
+    try {
+      await setSecret('githubSkillsToken', '');
+      const status = () => handlers.get('skills:githubAuthStatus')!(null, undefined) as Promise<any>;
+      const saveToken = (value: unknown) => handlers.get('skills:githubAuthSet')!(null, { token: value }) as Promise<any>;
+      const removeToken = () => handlers.get('skills:githubAuthRemove')!(null, undefined) as Promise<any>;
+      expect(await status()).toMatchObject({ ok: true, data: { stored: false, available: true } });
+      const saved = await saveToken(token);
+      expect(saved).toEqual({ ok: true, data: { stored: true, available: true } });
+      expect(JSON.stringify(saved)).not.toContain(token);
+      expect(await getSecret('githubSkillsToken')).toBe(token);
+      expect((await saveToken({ object: token })).ok).toBe(false);
+      expect((await saveToken('bad\nvalue')).ok).toBe(false);
+      expect(await getSecret('githubSkillsToken')).toBe(token);
+      expect(await removeToken()).toEqual({ ok: true, data: { stored: false, available: true } });
+      expect(await getSecret('githubSkillsToken')).toBeNull();
+    } finally {
+      vi.stubGlobal('fetch', originalFetch);
+      await setSecret('githubSkillsToken', '');
+    }
+  });
+
+  it('toggles only installed managed Skills through the validated IPC interface', async () => {
+    const { initSkillsPath, importSkillFile, listSkills } = await import('../src/main/skills.js');
+    const skillData = path.join(dir, 'enable-skill-test');
+    const source = path.join(skillData, 'review.md');
+    await fs.mkdir(skillData, { recursive: true });
+    await fs.writeFile(source, '# Review\n\nNever delete files.');
+    await initSkillsPath(skillData);
+    await importSkillFile(source);
+    const toggle = (id: unknown, enabled: unknown) =>
+      handlers.get('skills:setEnabled')!(null, { id, enabled }) as Promise<any>;
+    expect(await toggle('review', false)).toMatchObject({
+      ok: true, data: [expect.objectContaining({ id: 'review', enabled: false })]
+    });
+    expect(await listSkills()).toEqual([]);
+    expect((await toggle('../review', true)).ok).toBe(false);
+    expect((await toggle('review', 'yes')).ok).toBe(false);
+    expect((await toggle('missing', false)).ok).toBe(false);
+    expect(await toggle('review', true)).toMatchObject({
+      ok: true, data: [expect.objectContaining({ id: 'review', enabled: true })]
+    });
+    expect(await listSkills()).toHaveLength(1);
+  });
+
+  it('opens only the installed managed Skill folder and propagates Explorer errors', async () => {
+    const { initSkillsPath, importSkillFile } = await import('../src/main/skills.js');
+    const skillData = path.join(dir, 'open-skill-test');
+    const source = path.join(skillData, 'review.md');
+    await fs.mkdir(skillData, { recursive: true });
+    await fs.writeFile(source, '# Review\n\nInstructions.');
+    await initSkillsPath(skillData);
+    await importSkillFile(source);
+    const folder = path.join(skillData, 'skills', 'review');
+    const open = (id: unknown) => handlers.get('skills:openFolder')!(null, { id }) as Promise<any>;
+    expect(await open('review')).toEqual({ ok: true, data: true });
+    expect(shell.openPath).toHaveBeenCalledWith(folder);
+    vi.mocked(shell.openPath).mockClear();
+    const missing = await open('does-not-exist');
+    expect(missing.ok).toBe(false);
+    expect(shell.openPath).not.toHaveBeenCalled();
+    const traversal = await open('../review');
+    expect(traversal.ok).toBe(false);
+    expect(shell.openPath).not.toHaveBeenCalled();
+    vi.mocked(shell.openPath).mockResolvedValueOnce('Access is denied');
+    const denied = await open('review');
+    expect(denied.ok).toBe(false);
+    expect(denied.error).toMatch(/could not open.*access is denied/i);
+  });
+
   it('reports shell.openPath failure instead of claiming the extension folder opened', async () => {
     vi.mocked(shell.openPath).mockResolvedValueOnce('Access is denied');
     const reply = (await handlers.get('bridge:openExtensionFolder')!(null, undefined)) as {
@@ -2636,6 +2804,56 @@ describe('session IPC contracts', () => {
     }
   });
 
+  it('refuses a new queued input while its session deletion is waiting on filesystem removal', async () => {
+    const outbox = await import('../src/main/session/input.js');
+    const original = await outbox.listInputs();
+    const chat = 'cdcdcdcd-1111-4222-8333-000000000111';
+    const session = await createSession({ title: 'queued input during deletion', conversationId: chat });
+    const gate = faultGate();
+    const realRm = fs.rm.bind(fs);
+    const rm = vi.spyOn(fs, 'rm').mockImplementationOnce(async (...args: Parameters<typeof fs.rm>) => {
+      await gate.hold();
+      return realRm(...args);
+    });
+    try {
+      const deleting = handlers.get('sessions:delete')!(null, { id: session.id }) as Promise<any>;
+      await gate.entered;
+      await expect(outbox.enqueueInput({ id: '12345678-1111-4111-8111-111111111111', sessionId: session.id,
+        text: 'Must not recreate deleted queue', mode: 'auto', dueAt: Date.now(), model: null, reasoningEffort: null }))
+        .rejects.toThrow(/being deleted/i);
+      gate.release();
+      expect((await deleting).ok).toBe(true);
+      expect(await getSession(session.id)).toBeNull();
+    } finally {
+      gate.release();
+      rm.mockRestore();
+      await writeDurableNow('session-input', original);
+      outbox.resetInputForTests();
+    }
+  });
+
+  it('retires an unsent desktop opening before deleting its unbound session', async () => {
+    const outbox = await import('../src/main/session/input.js');
+    const original = await outbox.listInputs();
+    try {
+      const row = await outbox.enqueueInput({ id: '12345678-2222-4222-8222-222222222222', sessionId: null,
+        text: 'Opening must not resurrect', mode: 'auto', dueAt: Date.now(), model: null, reasoningEffort: null });
+      expect(row.opening).toBe(true);
+      expect(row.sessionId).toBeTruthy();
+      const deleted = await handlers.get('sessions:delete')!(null, { id: row.sessionId });
+      expect(deleted).toMatchObject({ ok: true });
+      const retired = (await outbox.listInputs()).find(entry => entry.id === row.id);
+      expect(retired).toMatchObject({ state: 'cancelled', owner: null });
+      expect(await getSession(row.sessionId!)).toBeNull();
+      await flushDurable();
+      outbox.resetInputForTests();
+      expect((await outbox.listInputs()).find(entry => entry.id === row.id)?.state).toBe('cancelled');
+    } finally {
+      await writeDurableNow('session-input', original);
+      outbox.resetInputForTests();
+    }
+  });
+
   it('reports the blocked set with every session list, so one paint marks every row', async () => {
     const { resetBlockedChatsForTests } = await import('../src/main/session/blocked-chats.js');
     resetBlockedChatsForTests();
@@ -3676,4 +3894,118 @@ it('tells a person\'s message from the app\'s own', () => {
     { purpose: 'rotation' }, { finishOwner: 'f' }, { mode: 'finish', authoredSource: 'none' }, { authoredSource: 'none' }]) expect(personsMessage({ ...base, ...own } as never)).toBe(false);
   // A message the person wrote and queued for the finish is still theirs (CodeRabbit on #1981).
   expect(personsMessage({ ...base, mode: 'finish', authoredSource: 'text' } as never)).toBe(true);
+});
+
+it.each(['text drop', 'file drop', 'picker', 'local project', 'server snapshot'] as const)('keeps an aged draft attachment across %s and prunes it after release', async source => {
+  const event = { sender: {} };
+  const stage = async (text: string) => {
+    const result = await handlers.get('sessions:attachText')!(event, { text }) as any;
+    expect(result.ok).toBe(true);
+    return result.data;
+  };
+  const retain = async (ids: string[]) => handlers.get('sessions:retainDraftAttachments')?.(event, { ids });
+  const { readInputAttachmentChunk } = await import('../src/main/session/input-attachments.js');
+  const logger = await import('../src/main/logger.js');
+  const log = vi.spyOn(logger, 'logInfo');
+  const kept = await stage('Still in a draft');
+  const abandoned = await stage('No longer in a draft');
+  const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
+  const stagedPath = (id: string) => path.join(dir, 'input-attachments', id);
+  for (const file of [kept, abandoned]) await fs.utimes(stagedPath(file.id), old, old);
+  try {
+    const hold = await retain([kept.id]);
+    if (source === 'text drop') await stage('Another attachment');
+    else if (source === 'file drop') {
+      expect(await handlers.get('sessions:dropFiles')!(event, { files: [
+        { name: 'drop.txt', bytes: new Uint8Array([1, 2, 3]) }
+      ] })).toMatchObject({ ok: true });
+    } else if (source === 'server snapshot') {
+      const { file, projectId } = await attachmentProjectFixture('attach-server-snapshot');
+      const projectFiles = await import('../src/main/project-files.js');
+      const cleanup = vi.fn(async () => fs.rm(file));
+      const snapshot = vi.spyOn(projectFiles, 'serverFileSnapshot').mockResolvedValueOnce({ file, cleanup });
+      try {
+        expect(await handlers.get('projectFiles:attach')!(event, { projectId, path: 'report.txt' })).toMatchObject({ ok: true });
+        expect(cleanup).toHaveBeenCalledOnce();
+      } finally { snapshot.mockRestore(); }
+    } else {
+      const { file, projectId } = await attachmentProjectFixture('attach-' + source.replace(' ', '-'));
+      if (source === 'picker') {
+        vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [file] });
+        expect(await handlers.get('sessions:files')!(event, undefined)).toMatchObject({ ok: true });
+      } else {
+        expect(await handlers.get('projectFiles:attach')!(event, { projectId, path: 'report.txt' })).toMatchObject({ ok: true });
+      }
+    }
+    await expect(fs.stat(stagedPath(abandoned.id))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readInputAttachmentChunk(kept, 0)).resolves.toBe(Buffer.from('Still in a draft').toString('base64'));
+    expect(hold).toMatchObject({ ok: true });
+    expect(log.mock.calls.filter(([message]) => message.startsWith('attachment cleanup:'))).toEqual([
+      ['attachment cleanup: kept 1 expired attachment(s) still referenced by a draft or the outbox']
+    ]);
+
+    expect(await retain([])).toMatchObject({ ok: true });
+    await stage('Cleanup after release');
+    await expect(fs.stat(stagedPath(kept.id))).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    log.mockRestore();
+    await retain([]);
+  }
+});
+
+async function attachmentProjectFixture(name: string) {
+  currentWindow = { setBackgroundColor: vi.fn(), setTitleBarOverlay: vi.fn(), isDestroyed: () => false, webContents: { send: vi.fn() } };
+  const folder = path.join(dir, name), file = path.join(folder, 'report.txt');
+  await fs.mkdir(folder, { recursive: true });
+  await fs.writeFile(file, 'Synthetic project file');
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [folder] });
+  const project = await handlers.get('projects:add')!(null, { chatgpt: 'later' }) as any;
+  expect(project).toMatchObject({ ok: true, data: { name } });
+  return { projectId: project.data.id, file };
+}
+
+it('keeps an aged attachment when Send takes ownership during project-file staging', async () => {
+  const outbox = await import('../src/main/session/input.js');
+  const projectFiles = await import('../src/main/project-files.js');
+  const { randomUUID } = await import('node:crypto');
+  const { readInputAttachmentChunk } = await import('../src/main/session/input-attachments.js');
+  await writeDurableNow('session-input', []);
+  outbox.resetInputForTests();
+  const event = { sender: {} };
+  const { projectId } = await attachmentProjectFixture('staged-send-race');
+  const staged = await handlers.get('sessions:attachText')!(event, { text: 'Draft becomes queued' }) as any;
+  expect(staged.ok).toBe(true);
+  const attachment = staged.data;
+  const retain = (ids: string[]) => handlers.get('sessions:retainDraftAttachments')!(event, { ids });
+  const target = projectFiles.projectFileTarget;
+  const gate = faultGate();
+  const spy = vi.spyOn(projectFiles, 'projectFileTarget').mockImplementationOnce(target).mockImplementationOnce(async (...args) => {
+    await gate.hold();
+    return target(...args);
+  });
+  await retain([attachment.id]);
+  const attaching = handlers.get('projectFiles:attach')!(event, { projectId, path: 'report.txt' });
+  try {
+    await gate.entered;
+    const message = await outbox.enqueueInput({ id: randomUUID(), sessionId: null, text: 'Synthetic send',
+      mode: 'auto', dueAt: Date.now(), model: null, reasoningEffort: null, attachments: [attachment] });
+    expect(message.state).toBe('queued');
+    await retain([]);
+    // Admission renews mtime. Model an aged file by the time the delayed attachment request resumes.
+    const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    await fs.utimes(path.join(dir, 'input-attachments', attachment.id), old, old);
+    gate.release();
+    expect(await attaching).toMatchObject({ ok: true });
+    await expect(readInputAttachmentChunk(attachment, 0)).resolves.toBe(Buffer.from('Draft becomes queued').toString('base64'));
+    expect(await outbox.cancelInput(message.id)).toBe(true);
+    expect(await handlers.get('sessions:attachText')!(event, { text: 'Sweep after cancellation' })).toMatchObject({ ok: true });
+    await expect(readInputAttachmentChunk(attachment, 0)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    gate.release();
+    await attaching;
+    spy.mockRestore();
+    await retain([]);
+    await writeDurableNow('session-input', []);
+    outbox.resetInputForTests();
+  }
 });

@@ -4,7 +4,18 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseGitHubSkillUrl } from '../src/shared/skills.js';
-import { checkGitHubSkillUpdates, importGitHubSkill, linkGitHubSkill, updateGitHubSkill } from '../src/main/skill-github.js';
+const authSecret = vi.hoisted(() => ({ token: null as string | null, available: true }));
+vi.mock('../src/main/secrets.js', () => ({
+  getSecret: vi.fn(async (key: string) => key === 'githubSkillsToken' ? authSecret.token : null),
+  hasSecret: vi.fn(async (key: string) => key === 'githubSkillsToken' && authSecret.token !== null),
+  secureStorageStatus: vi.fn(async () => ({ available: authSecret.available })),
+  setSecret: vi.fn(async (key: string, value: string) => {
+    if (key !== 'githubSkillsToken' || !authSecret.available) throw new Error('Secure storage unavailable');
+    authSecret.token = value || null;
+  })
+}));
+import { checkGitHubSkillUpdates, githubSkillsAuthStatus, importGitHubSkill, linkGitHubSkill,
+  removeGitHubSkillsToken, saveGitHubSkillsToken, updateGitHubSkill } from '../src/main/skill-github.js';
 import { importSkillPackage, initSkillsPath, listManagedSkills, removeSkill } from '../src/main/skills.js';
 
 let userData = '';
@@ -26,14 +37,24 @@ function githubFixture() {
   ];
   const request = vi.fn(async (input: string) => {
     const url = new URL(input);
+    if (url.origin === 'https://raw.githubusercontent.com') {
+      const pinned = ['a', 'b', 'c'][version]!.repeat(40);
+      expect(url.pathname).toContain(`/acme/skills/${pinned}/`);
+      if (url.pathname.endsWith('/pet/SKILL.md')) return new Response(contents[version]!.skill);
+      if (url.pathname.endsWith('/pet/references/guide.md')) return new Response(contents[version]!.guide);
+      if (url.pathname.endsWith('/review/SKILL.md')) return new Response(review);
+      return new Response('Not found', { status: 404 });
+    }
     expect(url.origin).toBe('https://api.github.com');
     const files = contents[version]!;
     if (url.pathname.endsWith('/commits/main')) {
       if (blocked) { blocked(); await new Promise<void>(resolve => { release = resolve; }); blocked = null; }
       return json({ sha: ['a', 'b', 'c'][version]!.repeat(40) });
     }
-    if (url.pathname.endsWith('/git/trees/main')) {
-      if (blockTree) { blockTree(); await new Promise<void>(resolve => { releaseTree = resolve; }); blockTree = null; }
+    if (url.pathname.endsWith('/git/trees/main') || /^\/repos\/acme\/skills\/git\/trees\/[abc]{40}$/.test(url.pathname)) {
+      if (url.pathname.endsWith('/git/trees/main') && blockTree) {
+        blockTree(); await new Promise<void>(resolve => { releaseTree = resolve; }); blockTree = null;
+      }
       return json({ sha: 'd'.repeat(40), truncated, tree: [
         { path: 'pet', type: 'tree', mode: '040000', sha: 'e'.repeat(40) },
         { path: 'pet/SKILL.md', type: 'blob', mode: '100644', sha: blobSha(files.skill), size: files.skill.length },
@@ -71,10 +92,123 @@ function githubFixture() {
   };
 }
 
+/** A realistic size for one genealogy Skill: metadata remains on the GitHub API,
+ * while dozens of resource files must not exhaust its unauthenticated quota. */
+function largeGithubFixture(fileCount = 92, folder = 'kinship') {
+  const skill = Buffer.from('---\nname: Kinship\ndescription: Research family history.\n---\nUse the included references.\n');
+  const commit = 'a'.repeat(40);
+  const resources = Array.from({ length: fileCount - 1 }, (_, index) => ({
+    name: `resource-${String(index).padStart(3, '0')}.md`,
+    content: Buffer.from(`Family history reference ${index}\n`)
+  }));
+  const files = [{ name: 'SKILL.md', content: skill }, ...resources];
+  const fileForSha = new Map(files.map(file => [blobSha(file.content), file]));
+  const fileForName = new Map(files.map(file => [file.name, file]));
+  const request = vi.fn(async (input: string) => {
+    const url = new URL(input);
+    if (url.origin === 'https://api.github.com') {
+      if (url.pathname === '/repos/acme/skills') return json({ default_branch: 'main' });
+      if (url.pathname === '/repos/acme/skills/commits/main') return json({ sha: commit });
+      if (url.pathname === `/repos/acme/skills/contents/${folder}`) return json(files.map(file => ({
+        name: file.name, path: `${folder}/${file.name}`, type: 'file', sha: blobSha(file.content), size: file.content.length
+      })));
+      if (url.pathname === '/repos/acme/skills/git/trees/main' || url.pathname === `/repos/acme/skills/git/trees/${commit}`) return json({
+        sha: commit, truncated: false, tree: [
+          ...folder.split('/').map((_, index, segments) => ({
+            path: segments.slice(0, index + 1).join('/'), type: 'tree', mode: '040000', sha: 'e'.repeat(40)
+          })),
+          ...files.map(file => ({ path: `${folder}/${file.name}`, type: 'blob', mode: '100644',
+            sha: blobSha(file.content), size: file.content.length }))
+        ]
+      });
+      if (url.pathname === '/repos/acme/skills/contents' && folder.includes('/')) return json([
+        { name: folder.split('/')[0], path: folder.split('/')[0], type: 'dir', sha: 'e'.repeat(40), size: 0 }
+      ]);
+      const file = fileForSha.get(url.pathname.split('/').at(-1)!);
+      if (file) return json({ content: file.content.toString('base64'), encoding: 'base64',
+        sha: blobSha(file.content), size: file.content.length });
+    }
+    if (url.origin === 'https://raw.githubusercontent.com' && url.pathname.startsWith(`/acme/skills/${commit}/${folder}/`)) {
+      const file = fileForName.get(decodeURIComponent(url.pathname.split('/').at(-1)!));
+      if (file) return new Response(file.content);
+    }
+    return new Response('Not found', { status: 404 });
+  });
+  return { request, skill, files };
+}
+
 beforeEach(async () => {
+  authSecret.token = null;
+  authSecret.available = true;
   userData = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cos-github-skills-test-')));
   await initSkillsPath(userData);
 });
+
+it('authenticates GitHub API metadata requests without leaking the token to raw downloads, then reverts to anonymous requests after removal', async () => {
+  const github = githubFixture();
+  const token = 'github_pat_' + 'x'.repeat(70);
+  authSecret.token = token;
+  const fetches = vi.fn(async (input: string, _init?: RequestInit) => github.request(input));
+  vi.stubGlobal('fetch', fetches);
+  await importGitHubSkill('https://github.com/acme/skills/tree/main/pet');
+  await checkGitHubSkillUpdates('pet');
+  const api = fetches.mock.calls.filter(([input]) => new URL(input).host === 'api.github.com');
+  const raw = fetches.mock.calls.filter(([input]) => new URL(input).host === 'raw.githubusercontent.com');
+  expect(api.length).toBeGreaterThan(1);
+  expect(raw.length).toBeGreaterThan(0);
+  expect(api.every(([, init]) => new Headers(init?.headers).get('Authorization') === `Bearer ${token}`)).toBe(true);
+  expect(raw.every(([, init]) => !new Headers(init?.headers).has('Authorization'))).toBe(true);
+  await removeGitHubSkillsToken();
+  await checkGitHubSkillUpdates('pet');
+  const last = fetches.mock.calls.filter(([input]) => new URL(input).host === 'api.github.com').at(-1)!;
+  expect(new Headers(last[1]?.headers).has('Authorization')).toBe(false);
+});
+
+it('shows expired-token errors without exposing its value or silently retrying anonymously', async () => {
+  const token = 'github_pat_' + 'z'.repeat(70);
+  authSecret.token = token;
+  const calls = vi.fn(async (_input: string, _init?: RequestInit) =>
+    new Response('Bad credentials', { status: 401 }));
+  vi.stubGlobal('fetch', calls);
+  const error = await importGitHubSkill('https://github.com/acme/skills').catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toMatch(/rejected/i);
+  expect((error as Error).message).not.toContain(token);
+  expect(calls).toHaveBeenCalledTimes(1);
+  expect(new Headers(calls.mock.calls[0]![1]?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+});
+
+it('validates a token before secure storage, returns status only, and preserves the old key on failure', async () => {
+  const first = 'github_pat_' + 'a'.repeat(70);
+  const second = 'github_pat_' + 'b'.repeat(70);
+  vi.stubGlobal('fetch', vi.fn(async (_input: string, init?: RequestInit) => {
+    const bearer = new Headers(init?.headers).get('Authorization');
+    expect(_input).toBe('https://api.github.com/rate_limit');
+    if (bearer === `Bearer ${second}`) return new Response('', { status: 401 });
+    return json({ resources: { core: { limit: 5000, remaining: 4999 } } });
+  }));
+  expect(await githubSkillsAuthStatus()).toEqual({ stored: false, available: true });
+  const status = await saveGitHubSkillsToken(first);
+  expect(status).toEqual({ stored: true, available: true });
+  expect(JSON.stringify(status)).not.toContain(first);
+  expect(authSecret.token).toBe(first);
+  await expect(saveGitHubSkillsToken(second)).rejects.toThrow('rejected');
+  expect(authSecret.token).toBe(first);
+  await expect(saveGitHubSkillsToken('bad\r\ntoken')).rejects.toThrow('without spaces');
+  expect(authSecret.token).toBe(first);
+  expect(await removeGitHubSkillsToken()).toEqual({ stored: false, available: true });
+  expect(authSecret.token).toBeNull();
+});
+
+it('refuses saving GitHub credentials when protected OS storage is unavailable', async () => {
+  authSecret.available = false;
+  vi.stubGlobal('fetch', vi.fn());
+  await expect(saveGitHubSkillsToken('github_pat_' + 'x'.repeat(70))).rejects.toThrow('Secure');
+  expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+  expect(await githubSkillsAuthStatus()).toEqual({ stored: false, available: false });
+  expect(authSecret.token).toBeNull();
+});
+
 afterEach(async () => {
   vi.unstubAllGlobals();
   if (userData) await fs.rm(userData, { recursive: true, force: true });
@@ -93,6 +227,174 @@ it('accepts only explicit GitHub skill folders or SKILL.md links', () => {
     'https://github.com/acme/skills/tree/main/pet?raw=1',
     'https://github.com/acme/skills/blob/main/pet/README.md'
   ]) expect(() => parseGitHubSkillUrl(url)).toThrow();
+});
+
+it('imports a bounded 92-file GitHub skill without one API blob request per file', async () => {
+  const github = largeGithubFixture();
+  vi.stubGlobal('fetch', github.request);
+  const installed = await importGitHubSkill('https://github.com/acme/skills/tree/main/kinship');
+  expect(installed[0]).toMatchObject({ id: 'kinship', origin: { kind: 'github', ref: 'main' } });
+  expect((await fs.readdir(path.join(userData, 'skills', 'kinship'))).length).toBe(github.files.length + 1); // origin metadata
+  expect(github.request.mock.calls.filter(([input]) => new URL(input).pathname.includes('/git/blobs/'))).toHaveLength(0);
+  expect(github.request.mock.calls.filter(([input]) => new URL(input).host === 'raw.githubusercontent.com')).toHaveLength(92);
+  expect(await checkGitHubSkillUpdates('kinship')).toMatchObject([{ state: 'current' }]);
+});
+
+it('links a locally installed SKILL.md against a 92-file GitHub package without copying resources', async () => {
+  const github = largeGithubFixture();
+  vi.stubGlobal('fetch', github.request);
+  const local = path.join(userData, 'sources', 'kinship');
+  await fs.mkdir(local, { recursive: true });
+  await fs.writeFile(path.join(local, 'SKILL.md'), github.skill);
+  await importSkillPackage(local);
+  const linked = await linkGitHubSkill('kinship', 'https://github.com/acme/skills/tree/main/kinship');
+  expect(linked[0]).toMatchObject({ id: 'kinship', origin: { kind: 'github', ref: 'main' } });
+  expect((await fs.readdir(path.join(userData, 'skills', 'kinship'))).sort()).toEqual(['.cos-github.json', 'SKILL.md']);
+  expect(github.request.mock.calls.filter(([input]) => new URL(input).pathname.includes('/git/blobs/'))).toHaveLength(1);
+  expect(await checkGitHubSkillUpdates('kinship')).toMatchObject([{ state: 'available' }]);
+});
+
+it('resolves a repository root containing exactly one nested SKILL.md and imports all 190 resources', async () => {
+  const github = largeGithubFixture(190, 'skills/last30days');
+  vi.stubGlobal('fetch', github.request);
+  const linked = await importGitHubSkill('https://github.com/acme/skills');
+  expect(linked).toHaveLength(1);
+  expect(linked[0]).toMatchObject({
+    id: 'last30days', origin: { kind: 'github', url: 'https://github.com/acme/skills/tree/main/skills/last30days',
+      directory: 'skills/last30days' }
+  });
+  expect((await fs.readdir(path.join(userData, 'skills', 'last30days'))).length).toBe(191);
+  const metadataCalls = github.request.mock.calls.map(([input]) => new URL(input)).filter(url => url.host === 'api.github.com');
+  expect(metadataCalls).toHaveLength(3); // repo default branch, commit, one recursive tree
+  expect(metadataCalls.filter(url => url.pathname.includes('/contents'))).toHaveLength(0);
+  expect(await checkGitHubSkillUpdates('last30days')).toMatchObject([{ state: 'current' }]);
+});
+
+it('preserves 190 deeply nested commit-pinned resources and verifies every checksum', async () => {
+  const commit = 'a'.repeat(40);
+  const folder = 'skills/kinship';
+  const resources = new Map<string, Buffer>([['SKILL.md', Buffer.from('---\nname: Kinship\ndescription: Nested references.\n---\nRead references.\n')]]);
+  for (let index = 0; index < 189; index++) {
+    const group = String(index % 7).padStart(2, '0');
+    resources.set(`references/group-${group}/item-${String(index).padStart(3, '0')}.md`, Buffer.from(`Reference ${index}\n`));
+  }
+  const directories = new Set<string>([folder]);
+  for (const relative of resources.keys()) {
+    const segments = `${folder}/${relative}`.split('/');
+    for (let depth = 1; depth < segments.length; depth++) directories.add(segments.slice(0, depth).join('/'));
+  }
+  const tree = [
+    ...[...directories].map(name => ({ path: name, type: 'tree', mode: '040000', sha: 'b'.repeat(40) })),
+    ...[...resources].map(([relative, content]) => ({
+      path: `${folder}/${relative}`, type: 'blob', mode: '100644', sha: blobSha(content), size: content.length
+    }))
+  ];
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    const url = new URL(input);
+    requests.push(url.href);
+    if (url.origin === 'https://api.github.com') {
+      if (url.pathname === '/repos/acme/skills/commits/main') return json({ sha: commit });
+      if (url.pathname === `/repos/acme/skills/git/trees/${commit}` || url.pathname === '/repos/acme/skills/git/trees/main')
+        return json({ sha: commit, truncated: false, tree });
+    }
+    if (url.origin === 'https://raw.githubusercontent.com' && url.pathname.startsWith(`/acme/skills/${commit}/${folder}/`)) {
+      const relative = decodeURIComponent(url.pathname.slice(`/acme/skills/${commit}/${folder}/`.length));
+      const content = resources.get(relative);
+      if (content) return new Response(new Uint8Array(content));
+    }
+    return new Response('Not found', { status: 404 });
+  }));
+  const installed = await importGitHubSkill(`https://github.com/acme/skills/tree/main/${folder}`);
+  expect(installed[0]).toMatchObject({ id: 'kinship', origin: { directory: folder, commit } });
+  for (const [relative, expected] of resources) {
+    expect(await fs.readFile(path.join(userData, 'skills', 'kinship', ...relative.split('/')))).toEqual(expected);
+  }
+  expect(requests.filter(url => url.includes('raw.githubusercontent.com'))).toHaveLength(190);
+  expect(requests.filter(url => url.includes('/git/blobs/'))).toHaveLength(0);
+  expect(await checkGitHubSkillUpdates('kinship')).toMatchObject([{ state: 'current' }]);
+});
+
+it('accepts exactly 256 commit-pinned files at the package bound', async () => {
+  const github = largeGithubFixture(256);
+  vi.stubGlobal('fetch', github.request);
+  expect((await importGitHubSkill('https://github.com/acme/skills/tree/main/kinship'))[0]).toMatchObject({ id: 'kinship' });
+  expect(await checkGitHubSkillUpdates('kinship')).toMatchObject([{ state: 'current' }]);
+});
+
+it('links a differently named local skill by identical SKILL.md and updates without changing its ID', async () => {
+  const github = githubFixture();
+  vi.stubGlobal('fetch', github.request);
+  const local = path.join(userData, 'sources', 'personal-name');
+  await fs.mkdir(local, { recursive: true });
+  await fs.writeFile(path.join(local, 'SKILL.md'), Buffer.from('---\nname: Test Pet\ndescription: Version one.\n---\nUse guide.\n'));
+  await importSkillPackage(local);
+  const linked = await linkGitHubSkill('personal-name', 'https://github.com/acme/skills/tree/main/pet');
+  expect(linked[0]).toMatchObject({ id: 'personal-name', origin: { kind: 'github', directory: 'pet' } });
+  expect(await checkGitHubSkillUpdates('personal-name')).toMatchObject([{ state: 'available' }]);
+  github.next();
+  const update = await updateGitHubSkill('personal-name', async backup => {
+    await fs.rename(backup, path.join(userData, 'previous-personal-name'));
+  });
+  expect(update.status).toBe('updated');
+  expect((await listManagedSkills())[0]).toMatchObject({ id: 'personal-name', origin: { kind: 'github', directory: 'pet' } });
+  expect(await fs.readFile(path.join(userData, 'skills', 'personal-name', 'SKILL.md'), 'utf8')).toContain('Version two');
+  expect(await fs.readFile(path.join(userData, 'previous-personal-name', 'SKILL.md'), 'utf8')).toContain('Version one');
+});
+
+it('still refuses GitHub packages over the 256-file bound', async () => {
+  const github = largeGithubFixture(257);
+  vi.stubGlobal('fetch', github.request);
+  await expect(importGitHubSkill('https://github.com/acme/skills/tree/main/kinship')).rejects.toThrow('too many files');
+  expect(await listManagedSkills()).toEqual([]);
+});
+
+it('does not silently choose a skill when a repository root contains multiple SKILL.md files', async () => {
+  const commit = 'a'.repeat(40);
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    const url = new URL(input);
+    if (url.pathname === '/repos/acme/skills') return json({ default_branch: 'main' });
+    if (url.pathname === '/repos/acme/skills/commits/main') return json({ sha: commit });
+    if (url.pathname === '/repos/acme/skills/contents') return json([{ name: 'skills', type: 'dir' }]);
+    if (url.pathname === `/repos/acme/skills/git/trees/${commit}`) return json({
+      truncated: false, tree: [
+        { path: 'skills/one/SKILL.md', type: 'blob', mode: '100644', sha: 'b'.repeat(40), size: 1 },
+        { path: 'skills/two/SKILL.md', type: 'blob', mode: '100644', sha: 'c'.repeat(40), size: 1 }
+      ]
+    });
+    return new Response('Not found', { status: 404 });
+  }));
+  await expect(importGitHubSkill('https://github.com/acme/skills')).rejects.toThrow('multiple skills');
+  expect(await listManagedSkills()).toEqual([]);
+});
+
+it('rejects tampered commit-pinned raw files without publishing a partial skill', async () => {
+  const github = largeGithubFixture();
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    if (new URL(input).pathname.endsWith('/kinship/SKILL.md') && new URL(input).host === 'raw.githubusercontent.com') {
+      const tampered = Buffer.from(github.skill);
+      tampered[0] = 0x58; // same size, different Git blob digest
+      return new Response(tampered);
+    }
+    return github.request(input);
+  }));
+  await expect(importGitHubSkill('https://github.com/acme/skills/tree/main/kinship')).rejects.toThrow('checksum failed');
+  expect(await listManagedSkills()).toEqual([]);
+});
+
+it('checks decoded raw bytes rather than compressed Content-Length headers', async () => {
+  const github = githubFixture();
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    const result = await github.request(input);
+    if (new URL(input).host !== 'raw.githubusercontent.com' || !new URL(input).pathname.endsWith('SKILL.md'))
+      return result;
+    const decoded = Buffer.from(await result.arrayBuffer());
+    // Real raw.githubusercontent.com may return Content-Length for compressed
+    // transfer data even though fetch transparently delivers decoded bytes.
+    return new Response(decoded, { headers: { 'content-length': String(decoded.length + 20) } });
+  }));
+  const installed = await importGitHubSkill('https://github.com/acme/skills/tree/main/pet');
+  expect(installed).toMatchObject([{ id: 'pet', origin: { kind: 'github' } }]);
 });
 
 it('installs a complete public package, skips unchanged content and replaces changed content recoverably', async () => {
@@ -256,9 +558,17 @@ it('imports from a branch whose name contains a slash, as the default branch or 
   vi.stubGlobal('fetch', vi.fn(async (input: string) => {
     const url = new URL(input);
     asked.push(url.pathname);
+    if (url.origin === 'https://raw.githubusercontent.com' && url.pathname.endsWith('/pet/SKILL.md'))
+      return new Response(skill);
     if (url.pathname === '/repos/acme/skills') return json({ default_branch: 'dev/main' });
     if (url.pathname === '/repos/acme/skills/commits/dev%2Fmain') return json({ sha: 'a'.repeat(40) });
     if (url.pathname === '/repos/acme/skills/contents') return json([]);
+    if (url.pathname === `/repos/acme/skills/git/trees/${'a'.repeat(40)}`) return json({
+      truncated: false, tree: [
+        { path: 'pet', type: 'tree', mode: '040000', sha: 'f'.repeat(40) },
+        { path: 'pet/SKILL.md', type: 'blob', mode: '100644', sha: blobSha(skill), size: skill.length }
+      ]
+    });
     if (url.pathname === '/repos/acme/skills/contents/pet') return json([
       { name: 'SKILL.md', path: 'pet/SKILL.md', type: 'file', sha: blobSha(skill), size: skill.length }
     ]);
@@ -270,6 +580,26 @@ it('imports from a branch whose name contains a slash, as the default branch or 
   // The link resolves its branch from the shortest prefix up, one request per candidate.
   expect(asked.filter(pathname => pathname.includes('/commits/'))).toEqual(['/repos/acme/skills/commits/dev', '/repos/acme/skills/commits/dev%2Fmain']);
   await removeSkill('pet', directory => fs.rename(directory, path.join(userData, 'removed-slash-pet')));
-  await expect(importGitHubSkill('https://github.com/acme/skills')).rejects.toThrow('needs SKILL.md');
+  const rootSkill = await importGitHubSkill('https://github.com/acme/skills');
+  expect(rootSkill[0]).toMatchObject({ id: 'pet', origin: { ref: 'dev/main', directory: 'pet' } });
   expect(asked).toContain('/repos/acme/skills/commits/dev%2Fmain');
+});
+
+it('rejects traversal or unsafe path segments in recursive repository trees before downloading raw files', async () => {
+  const fetches = vi.fn(async (input: string) => {
+    const url = new URL(input);
+    if (url.pathname === '/repos/acme/skills/commits/main') return json({ sha: 'a'.repeat(40) });
+    if (url.pathname === `/repos/acme/skills/git/trees/${'a'.repeat(40)}`) return json({
+      truncated: false,
+      tree: [
+        { path: 'pet', type: 'tree', mode: '040000', sha: 'e'.repeat(40) },
+        { path: 'pet/SKILL.md', type: 'blob', mode: '100644', sha: '1'.repeat(40), size: 10 },
+        { path: 'pet/../escape.txt', type: 'blob', mode: '100644', sha: '2'.repeat(40), size: 10 }
+      ]
+    });
+    return new Response('Not found', { status: 404 });
+  });
+  vi.stubGlobal('fetch', fetches);
+  await expect(importGitHubSkill('https://github.com/acme/skills/tree/main/pet')).rejects.toThrow('GitHub skill contains an unsafe path');
+  expect(fetches.mock.calls.filter(([input]) => new URL(input).host === 'raw.githubusercontent.com')).toHaveLength(0);
 });

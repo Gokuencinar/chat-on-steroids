@@ -216,3 +216,39 @@ it('credits the work of any turn that answered the same question', async () => {
   await user('question-two', 900); await start('other', 910);
   expect(await questionHasMcpCall(session.id, 'owner', 'other')).toBe(false);
 });
+
+// Upstream #2168 / issue #2163: a Continue sent by the app is work it owns.
+// Previous exactly attributed calls prove that chat was already connected;
+// neither a person's fresh question nor another chat's calls grant authority.
+it.each([
+  ['an app-delivered question in a chat that ran calls', 'delivered', true, true],
+  ['a question the person typed in a chat that ran calls', 'typed', true, false],
+  ['an app-delivered question in a chat that never ran a call', 'delivered', false, false]
+] as const)('credits %s: %s', async (_name, author, hadCalls, credited) => {
+  const session = await createSession({ conversationId: 'owner', title: 'delivered' });
+  const user = (messageId: string, time: number, extra: Record<string, unknown> = {}) => appendEvent(session.id, {
+    kind: 'user_message', source: 'extension', time, messageId,
+    message: { text: messageId, chars: messageId.length, truncated: false }, ...extra
+  } as any);
+  const start = (turnId: string, time: number) => appendEvent(session.id, { kind: 'turn_start', source: 'extension', time, turnId } as any);
+  const end = (turnId: string, time: number) => appendEvent(session.id, { kind: 'turn_end', source: 'extension', time, turnId, outcome: 'failed' } as any);
+  await user('question-one', 90); await start('turn', 95);
+  if (hadCalls) await recordProcessCall(session.id, launch('call-one', 'owner'));
+  await end('turn', 200);
+  await user('question-two', 900, author === 'delivered' ? { inputId: 'continue-1', turnId: 'newest' } : {});
+  await start('newest', 910);
+  expect(await turnHasMcpCall(session.id, 'owner', 'newest')).toBe(false);
+  expect(await questionHasMcpCall(session.id, 'owner', 'newest')).toBe(credited);
+});
+
+it('does not count another conversation\'s calls for a delivered question', async () => {
+  const session = await createSession({ conversationId: 'owner', title: 'delivered' });
+  await appendEvent(session.id, { kind: 'user_message', source: 'extension', time: 90, messageId: 'question-one',
+    message: { text: 'q', chars: 1, truncated: false } } as any);
+  await appendEvent(session.id, { kind: 'turn_start', source: 'extension', time: 95, turnId: 'turn' } as any);
+  await recordProcessCall(session.id, launch('call-one', 'someone-else'));
+  await appendEvent(session.id, { kind: 'user_message', source: 'extension', time: 900, messageId: 'question-two', inputId: 'continue-1',
+    turnId: 'newest', message: { text: 'Continue', chars: 8, truncated: false } } as any);
+  await appendEvent(session.id, { kind: 'turn_start', source: 'extension', time: 910, turnId: 'newest' } as any);
+  expect(await questionHasMcpCall(session.id, 'owner', 'newest')).toBe(false);
+});

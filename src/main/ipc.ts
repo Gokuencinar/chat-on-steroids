@@ -17,8 +17,8 @@ import { startControlApi, stopControlApi } from './control-api.js';
 import { appearanceSchema } from './appearance-schema.js';
 import { mergeAppearance } from '../shared/appearance.js';
 import { prepareSessionPrompt, prepareSkillFollowup } from './session/prompt.js';
-import { importSkillFile, importSkillPackage, listManagedSkills, listSkills, removeSkill } from './skills.js';
-import { checkGitHubSkillUpdates, importGitHubSkill, linkGitHubSkill, updateGitHubSkill } from './skill-github.js';
+import { importSkillFile, importSkillPackage, listManagedSkills, listSkills, managedSkillDirectory, removeSkill, setManagedSkillEnabled } from './skills.js';
+import { checkGitHubSkillUpdates, githubSkillsAuthStatus, importGitHubSkill, linkGitHubSkill, removeGitHubSkillsToken, saveGitHubSkillsToken, updateGitHubSkill } from './skill-github.js';
 import { SKILL_ID_PATTERN } from '../shared/skills.js';
 import { listSkillLibrary } from './skill-library.js';
 import { saveEccMemory, listEccMemories, readEccMemory, searchEccMemories } from './ecc-memory.js';
@@ -49,7 +49,7 @@ import { paintWindowTheme } from './theme.js';
 import { usageOverview } from './session/usage.js';
 import { exportUsageCsv } from './session/usage-export.js';
 import { readProviderUsage } from './provider-usage.js';
-import { inputArgs, deliveryProof, enqueueInput, listInputs, editQueuedInput, sendQueuedInputNow, reorderQueuedInputs, setInputAutomation, configureInputDelivery, pausedBrowserHelpers, cancelFinishInputs, forgetOwnSent, type InputEntry } from './session/input.js';
+import { inputArgs, deliveryProof, enqueueInput, listInputs, outboxRetainsAttachment, editQueuedInput, sendQueuedInputNow, reorderQueuedInputs, setInputAutomation, configureInputDelivery, pausedBrowserHelpers, cancelFinishInputs, forgetOwnSent, type InputEntry } from './session/input.js';
 import { draftOpeningMessage, onGoalChange, nativeGoalFailure } from './goal.js';
 import { cancelTaskRequest, runTaskRequest } from './task-request.js';
 import { randomUUID } from 'node:crypto';
@@ -62,6 +62,8 @@ import { DEFAULT_PHONE_PUSH, type PhonePushSettings } from '../shared/phone-push
 import { retryGoalBrowserHelper } from './goal.js';
 import { requestBrowserPreferences } from './browser-preferences.js';
 import { sendDesktopInput, cancelDesktopInput, retryQueuedInputBrowser } from './session/start-input.js';
+import { retireRemovedOpening } from './session/input.js';
+import { isSessionRemoving, withSessionRemoval } from './session/removal.js';
 import { wakeBrowserUrl } from './browser-startup.js';
 import { registerPluginIpc } from './plugins-ipc.js';
 import { deletePet, importPet, loadPetAsset, petLibraryState, setPetEnabled, setPetFavorite } from './pet-library.js';
@@ -147,7 +149,8 @@ import {
   sweepStaleSwarm,
   unpair,
   followChatInBackground,
-  browserPickupContext
+  browserPickupContext,
+  notifyBrowserActivity
 } from './bridge.js';
 import { extensionDir } from './extension-path.js';
 import { APP_VERSION, extensionDownloadUrl } from './version.js';
@@ -167,6 +170,7 @@ import {
   readEvents,
   withSessionMutationFence
 } from './session/store.js';
+import { readChatEdits, reviewChatEditPath } from './session/chat-edits.js';
 import { netTurnChanges, netTurnFileDiff, turnFileEdits, type EditAt } from './session/turn-changes.js';
 import { forgetSession, notifyChanged, onSessionChange } from './session/recorder.js';
 import { findInSession, locateMessage, locateSearchMatch, searchSessions } from './session/search.js';
@@ -811,9 +815,21 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   registerWorkspaceTerminalIpc(getWindow);
   registerAgentOutputIpc(getWindow);
   registerDictationIpc(getWindow);
+  // The renderer owns the live draft references; the outbox owns admitted input.
+  // Look up the latest draft references at prune time, including after a native picker or SFTP wait.
+  const draftAttachments = new WeakMap<IpcMainInvokeEvent['sender'], Set<string>>();
+  handle('sessions:retainDraftAttachments', async (payload, event) => {
+    const { ids } = z.object({ ids: z.array(z.string().uuid()).max(20_000) }).strict().parse(payload);
+    draftAttachments.set(event.sender, new Set(ids));
+  });
+  const attachmentRetention = async (event: IpcMainInvokeEvent) => {
+    await listInputs(); // Load durable input before entering the staging lock.
+    return { has: (id: string) => outboxRetainsAttachment(id) || draftAttachments.get(event?.sender)?.has(id) === true };
+  };
+  const stageFiles = async (sources: AttachmentSource[], event: IpcMainInvokeEvent) =>
+    stageInputAttachments(sources, await attachmentRetention(event));
   // A session row remains visible until its delete IPC resolves. Fence Trust while deletion is
   // in flight so a second click cannot recreate permission after the row's durable revoke.
-  const deletingSessionIds = new Set<string>();
   let watchedWindow: BrowserWindow | null = null;
   const projectFileWatches = new ProjectFileWatchSet(event => {
     const target = getWindow();
@@ -1251,7 +1267,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       projectId: z.string().uuid(),
       expectedConversationId: z.string().min(8).max(64).regex(/^[0-9a-z-]+$/i)
     }).strict().parse(payload);
-    if (deletingSessionIds.has(id)) throw new Error('This chat is being deleted');
+    if (isSessionRemoving(id)) throw new Error('This chat is being deleted');
     const session = await getSession(id);
     if (!session || session.conversationId !== expectedConversationId)
       throw new Error('Chat changed while choosing a project');
@@ -1260,7 +1276,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     if (session.projectId) throw new Error('This chat already belongs to a local project');
     const target = (await listProjects()).find(project => project.id === projectId && !project.ungrouped);
     if (!target) throw new Error('Project not found in the active local catalog');
-    if (deletingSessionIds.has(id)) throw new Error('This chat is being deleted');
+    if (isSessionRemoving(id)) throw new Error('This chat is being deleted');
     await assignSessionProject(id, projectId, expectedConversationId);
     notifyChanged(id);
     return true;
@@ -1370,6 +1386,19 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   });
   handle('skills:list', () => listSkills());
   handle('skills:managed', () => listManagedSkills());
+  handle('skills:setEnabled', async payload => {
+    const { id, enabled } = z.object({ id: z.string().regex(SKILL_ID_PATTERN), enabled: z.boolean() }).strict().parse(payload);
+    const result = await setManagedSkillEnabled(id, enabled);
+    logInfo(`Managed Skill ${enabled ? 'enabled' : 'disabled'} by user`);
+    return result;
+  });
+  handle('skills:openFolder', async payload => {
+    const { id } = z.object({ id: z.string().regex(SKILL_ID_PATTERN) }).strict().parse(payload);
+    const directory = await managedSkillDirectory(id);
+    const error = await shell.openPath(directory);
+    if (error) throw new Error(`Could not open the Skill folder: ${error}`);
+    return true;
+  });
   handle('skills:recommended', () => listRecommendedSkills());
   handle('ecc:installSkill', async payload => {
     const { id } = z.object({ id: z.string().regex(SKILL_ID_PATTERN) }).strict().parse(payload);
@@ -1499,6 +1528,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const { url } = z.object({ url: z.string().trim().min(1).max(2048) }).strict().parse(payload);
     return importGitHubSkill(url);
   });
+  handle('skills:githubAuthStatus', () => githubSkillsAuthStatus());
+  handle('skills:githubAuthSet', async payload => {
+    const { token } = z.object({ token: z.string().min(8).max(512) }).strict().parse(payload);
+    return saveGitHubSkillsToken(token);
+  });
+  handle('skills:githubAuthRemove', async () => removeGitHubSkillsToken());
   handle('skills:githubLink', async payload => {
     const { id, url } = z.object({ id: z.string().regex(SKILL_ID_PATTERN), url: z.string().trim().min(1).max(2048) }).strict().parse(payload);
     return linkGitHubSkill(id, url);
@@ -1850,13 +1885,25 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       return response === 1;
     });
   });
+  handle('sessions:chatEdits', async payload => {
+    const { id, projectId } = turnRequest('sessions:chatEdits', sessionIdArg.extend({ projectId: projectFileId }).strict(), payload);
+    return readChatEdits(id, projectId);
+  });
   handle('sessions:toolEditReview', async payload => {
-    const { sessionId, callId, changeIndex } = z.object({
-      sessionId: z.string().min(8).max(64).regex(/^[0-9a-z-]+$/i),
+    const { sessionId, callId, changeIndex, projectId } = z.object({
+      sessionId: sessionIdArg.shape.id,
       callId: z.string().uuid(),
-      changeIndex: z.number().int().min(0).max(63)
+      changeIndex: z.number().int().min(0).max(63),
+      projectId: projectFileId.optional()
     }).strict().parse(payload);
-    return readToolEditReview(sessionId, callId, changeIndex);
+    if (!projectId) return readToolEditReview(sessionId, callId, changeIndex);
+    let path: string | null = null;
+    const value = await readToolEditReview(sessionId, callId, changeIndex, async (event, index) => {
+      path = await reviewChatEditPath(sessionId, projectId, event, index);
+      return path !== null;
+    });
+    if (!value || path === null) { logInfo('chat edits: recorded diff unavailable or outside current scope'); return null; }
+    return { ...value, path };
   });
   handle('projectFiles:preview', async payload => {
     const { projectId, path } = z.object({ projectId: projectFileId, path: projectRelativePath.min(1) }).strict().parse(payload);
@@ -1891,16 +1938,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     shell.showItemInFolder(target.real);
     return true;
   });
-  handle('projectFiles:attach', async payload => {
+  handle('projectFiles:attach', async (payload, event) => {
     const { projectId, path } = z.object({ projectId: projectFileId, path: projectRelativePath.min(1) }).strict().parse(payload);
     // A file in a project on a server (#1469) is copied over SFTP first.
     const snapshot = await serverFileSnapshot(projectId, path);
     if (snapshot) {
-      const retained = new Set((await listInputs()).filter(row => !['sent', 'failed', 'cancelled'].includes(row.state)).flatMap(row => row.attachments?.map(file => file.id) ?? []));
-      try { return await stageInputAttachment(snapshot.file, retained); } finally { await snapshot.cleanup(); }
+      try { return (await stageFiles([snapshot.file], event))[0]!; } finally { await snapshot.cleanup(); }
     }
     const target = await projectFileTarget(projectId, path, { allowRoot: false, fileOnly: true });
-    const retained = new Set((await listInputs()).filter(row => !['sent', 'failed', 'cancelled'].includes(row.state)).flatMap(row => row.attachments?.map(file => file.id) ?? []));
+    const retained = await attachmentRetention(event);
     const checked = await projectFileTarget(projectId, path, { allowRoot: false, fileOnly: true });
     if (checked.real !== target.real) throw new Error('The project file changed location');
     return stageInputAttachment(checked.real, retained);
@@ -2216,16 +2262,26 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return readSessionList({ cursor, limit: limit ?? 60, ...(projectId ? { projectId } : {}) });
   });
 
+  const sessionIdSchema = z.string().min(8).max(64).regex(/^[0-9a-z-]+$/i);
   handle('sessions:image', async (payload) => {
-    const { id, assetId } = z.object({ id: z.string().min(8).max(64).regex(/^[0-9a-z-]+$/i), assetId: z.string().max(100).regex(/^[a-f0-9]{8,64}\.(?:bin|png|jpg)$/) }).parse(payload);
+    const { id, assetId } = z.object({ id: sessionIdSchema, assetId: z.string().max(100).regex(/^[a-f0-9]{8,64}\.(?:bin|png|jpg)$/) }).parse(payload);
     return recordedInputImage(id, assetId);
   });
-  handle('sessions:imageStorage', async () => getImageStorage());
+  handle('sessions:imageStorage', async (payload) => {
+    const { id } = payload === undefined ? {} : z.object({ id: sessionIdSchema.optional() }).parse(payload);
+    return getImageStorage(id);
+  });
   handle('sessions:clearImageStorage', async (payload) => {
-    const { mode } = z.object({ mode: z.enum(['oldest-gib', 'all']) }).parse(payload);
-    const result = await clearImageStorage(mode);
-    // Retired images can belong to any transcript; this is the explicit global invalidation.
-    push('session:changed', { allTranscripts: true } satisfies SessionChange);
+    const parsed = z.discriminatedUnion('mode', [
+      z.object({ mode: z.enum(['oldest-gib', 'all', 'old-chats-gib']), id: sessionIdSchema.optional() }),
+      z.object({ mode: z.enum(['session-images', 'session-texts']), id: sessionIdSchema })
+    ]).parse(payload);
+    const result = await clearImageStorage(parsed.mode, parsed.id);
+    const change: SessionChange = parsed.mode === 'session-images' || parsed.mode === 'session-texts'
+      ? { sessionIds: [parsed.id] }
+      : { allTranscripts: true };
+    // Per-chat cleanup retires references in that chat only; global modes can touch any transcript.
+    push('session:changed', change);
     return result;
   });
   handle('sessions:events', async (payload) => {
@@ -2246,26 +2302,22 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return page;
   });
 
-  const stageFiles = async (sources: AttachmentSource[]) => {
-    const retained = new Set((await listInputs()).filter(row => !['sent', 'failed', 'cancelled'].includes(row.state)).flatMap(row => row.attachments?.map(file => file.id) ?? []));
-    return stageInputAttachments(sources, retained);
-  };
-  handle('sessions:files', async () => {
+  handle('sessions:files', async (_payload, event) => {
     const chosen = await dialog.showOpenDialog({ ...dialogLabel('Attach files'), properties: ['openFile', 'multiSelections'] });
     if (chosen.canceled) return [];
     if (chosen.filePaths.length > 20) throw new Error('Attach up to 20 files per message');
-    return stageFiles(chosen.filePaths);
+    return stageFiles(chosen.filePaths, event);
   });
-  handle('sessions:dropFiles', async payload => {
+  handle('sessions:dropFiles', async (payload, event) => {
     const { files } = z.object({ files: z.array(z.union([
       z.string().min(1).max(32768),
       z.object({ name: z.string().min(1).max(255), bytes: z.instanceof(Uint8Array).refine(bytes => bytes.byteLength > 0 && bytes.byteLength <= 12 * 1024 * 1024) }).strict()
     ])).min(1).max(20) }).strict().parse(payload);
-    return stageFiles(files);
+    return stageFiles(files, event);
   });
-  handle('sessions:attachText', async payload => {
+  handle('sessions:attachText', async (payload, event) => {
     const { text } = z.object({ text: z.string().min(1).max(4 * 1024 * 1024) }).parse(payload);
-    return (await stageFiles([{ text }]))[0]!;
+    return (await stageFiles([{ text }], event))[0]!;
   });
   handle('sessions:stopTurn', async payload => {
     const { id, expectedTurnId, expectedConversationId } = sessionIdArg.extend({ expectedTurnId: z.string().min(1).max(256),
@@ -2437,6 +2489,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const answer = requestApprovalAnswer(conversationId, cardId, choice);
     if (answer.ok) {
       logInfo(`approval card: the user chose ${choice} in the app for ${conversationId}`);
+      notifyBrowserActivity(conversationId);
       return { ok: true as const };
     }
     return answer;
@@ -2475,11 +2528,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const { id, blocked } = z
       .object({ id: z.string().min(8).max(64).regex(/^[0-9a-z-]+$/i), blocked: z.boolean() })
       .parse(payload);
-    if (deletingSessionIds.has(id)) {
+    if (isSessionRemoving(id)) {
       throw new Error('This session is being deleted; its block cannot be changed');
     }
     const conversationId = await withSessionMutationFence(id, async (summary) => {
-      if (deletingSessionIds.has(id)) {
+      if (isSessionRemoving(id)) {
         throw new Error('This session is being deleted; its block cannot be changed');
       }
       const currentConversationId = summary.conversationId;
@@ -2501,6 +2554,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     );
     // A blocked worker chat frees its swarm slot now, not on the next 30-second pass: the
     // user pressing Block on a worker is usually about to start something in its place.
+    notifyBrowserActivity(conversationId);
     if (blocked) await sweepStaleSwarm().catch(() => undefined);
     refreshPetOverlayActivities();
     return blockedChatIds();
@@ -2514,13 +2568,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
         trusted: z.boolean()
       })
       .parse(payload);
-    if (deletingSessionIds.has(id)) {
+    if (isSessionRemoving(id)) {
       throw new Error('This session is being deleted; its trust cannot be changed');
     }
     const conversationId = await withSessionMutationFence(id, async (summary) => {
       // Delete may have started while this operation was waiting behind an earlier session write.
       // If Trust entered this queue first it linearizes before Delete; otherwise the tombstone wins.
-      if (deletingSessionIds.has(id)) {
+      if (isSessionRemoving(id)) {
         throw new Error('This session is being deleted; its trust cannot be changed');
       }
       const currentConversationId = summary.conversationId;
@@ -2597,9 +2651,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   });
   handle('sessions:delete', async (payload) => {
     const { id } = sessionIdArg.parse(payload);
-    if (deletingSessionIds.has(id)) throw new Error('This session is already being deleted');
-    deletingSessionIds.add(id);
-    try {
+    return withSessionRemoval(id, async () => {
       const summary = await getSession(id);
       // Trust is permission. Revoke it durably before any other deletion side effect; otherwise
       // a failed disk commit could leave this chat both trusted and newly unblocked, with its row
@@ -2609,6 +2661,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
           summary.conversationId,
           ...committedResumeAncestorsFromSummary(summary, summary.conversationId)
         ], false);
+      }
+      // An opening without a provider conversation may recreate this local session
+      // after a restart. Retire its pending delivery under the outbox's serial owner.
+      if (summary?.origin?.kind === 'desktop' && !summary.conversationId) {
+        for (const opening of await retireRemovedOpening(id)) await cancelDesktopInput(opening);
       }
       // Detach first. The recorder maps live ChatGPT conversations to session ids, so
       // deleting the folder underneath a live one left it appending to a session that no
@@ -2637,9 +2694,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
           : `session ${id} deleted`
       );
       return true;
-    } finally {
-      deletingSessionIds.delete(id);
-    }
+    });
   });
 
   handle('handoff:get', async (payload) => {
@@ -2899,9 +2954,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       // Composer openings use the same deletion/rebind fence as an explicit Trust click. The
       // second tombstone check and synchronous queue admission ensure Delete either wins before
       // this grant or durably revokes it afterwards; no orphan permission can survive the row.
-      if (deletingSessionIds.has(sessionId)) return false;
+      if (isSessionRemoving(sessionId)) return false;
       return withSessionMutationFence(sessionId, async (summary) => {
-        if (deletingSessionIds.has(sessionId) || summary.conversationId !== conversationId || summary.origin?.kind === 'worker') return false;
+        if (isSessionRemoving(sessionId) || summary.conversationId !== conversationId || summary.origin?.kind === 'worker') return false;
         await setChatsTrusted([conversationId], true);
         return true;
       });
